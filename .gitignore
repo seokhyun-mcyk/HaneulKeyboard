@@ -70,3 +70,5 @@ crucible/
 /docs/HANDOFF_*.md
 /docs/handoff-*.md
 /docs/feedback/
+
+windows/dist/
