@@ -1,4 +1,4 @@
-# 하늘키보드 TSF 입력기 등록·해제. **관리자 PowerShell에서 사용자가 직접 실행한다**(HKCR·TSF 프로필 쓰기).
+﻿# 하늘키보드 TSF 입력기 등록·해제. **관리자 PowerShell에서 사용자가 직접 실행한다**(HKCR·TSF 프로필 쓰기).
 #   설치: pwsh windows/scripts/install_tsf.ps1 -Install
 #   해제: pwsh windows/scripts/install_tsf.ps1 -Uninstall
 # 설치 위치: C:\Program Files\HaneulKeyboard\ (x64 DLL) 와 C:\Program Files (x86)\HaneulKeyboard\ (x86 DLL, 32비트 앱용)
@@ -25,7 +25,14 @@ foreach ($t in $targets) {
         if (Test-Path $dll) { & $t.regsvr /s /u $dll }
         Copy-Item -Force $t.src $dll   # 사용 중이면 실패한다: 로그아웃 후 다시 실행
         $res = Join-Path $Repo 'Resources\IM'
-        if (Test-Path $res) { Copy-Item -Recurse -Force $res (Join-Path $t.dir 'Resources') }  # 엔진 사전(2단계부터 사용)
+        # 엔진 사전: <설치 폴더>\Resources\IM (EngineAdapter.cpp 가 찾는 자리). Copy-Item -Recurse 로 폴더째 넣으면
+        # 처음 설치 때 Resources 자체가 IM 내용이 되므로 대상 폴더를 만들고 내용만 복사한다.
+        $imDir = Join-Path $t.dir 'Resources\IM'
+        New-Item -ItemType Directory -Force $imDir | Out-Null
+        Copy-Item -Recurse -Force (Join-Path $res '*') $imDir
+        # web2 사본(맥 /usr/share/dict/words 대신): <설치 폴더>\Resources\words. 없으면 영어 단어가 맥보다 적다.
+        $web2 = Join-Path $Repo 'windows\tests\fixtures\web2_words.txt'
+        if (Test-Path $web2) { Copy-Item -Force $web2 (Join-Path $t.dir 'Resources\words') } else { "주의: web2 사본이 없어요($web2)" }
         & $t.regsvr /s $dll
         "등록: $dll (종료코드 $LASTEXITCODE, 0이면 성공)"
     }

@@ -14,16 +14,46 @@ using namespace haneul;
 
 bool fileExists(const std::wstring& p) { DWORD a = GetFileAttributesW(p.c_str()); return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY); }
 
+std::wstring parentDir(const std::wstring& p) {
+    auto i = p.find_last_of(L"\\/");
+    return i == std::wstring::npos ? std::wstring() : p.substr(0, i);
+}
+
+// 배포: <설치 폴더>\Resources\IM (install_tsf.ps1 이 복사).
+// 개발: DLL 이 windows\build\tsf\<arch>\ 에 있으므로 위로 올라가며 저장소의 Resources\IM 을 찾는다.
+std::wstring locateResources(const std::wstring& moduleDir) {
+    std::wstring dir = moduleDir;
+    for (int up = 0; up < 6 && !dir.empty(); ++up, dir = parentDir(dir)) {
+        std::wstring res = dir + L"\\Resources\\IM";
+        if (fileExists(res + L"\\korean_words.txt")) return res;
+    }
+    return moduleDir + L"\\Resources\\IM";   // 없으면 사전 없이(맥 테스트의 Bundle.main nil 과 같은 조건)
+}
+
+// web2(맥 /usr/share/dict/words) 사본. 배포: <설치 폴더>\Resources\words.
+// 개발: 환경 변수 HANEUL_SYSTEM_WORDS, 그다음 저장소의 windows\tests\fixtures\web2_words.txt(git 제외 사본).
+std::optional<std::wstring> locateSystemWords(const std::wstring& moduleDir) {
+    std::wstring installed = moduleDir + L"\\Resources\\words";
+    if (fileExists(installed)) return installed;
+    wchar_t env[MAX_PATH];
+    DWORD n = GetEnvironmentVariableW(L"HANEUL_SYSTEM_WORDS", env, MAX_PATH);
+    if (n > 0 && n < MAX_PATH && fileExists(env)) return std::wstring(env, n);
+    std::wstring dir = moduleDir;
+    for (int up = 0; up < 6 && !dir.empty(); ++up, dir = parentDir(dir)) {
+        std::wstring p = dir + L"\\windows\\tests\\fixtures\\web2_words.txt";
+        if (fileExists(p)) return p;
+    }
+    return std::nullopt;
+}
+
 class ControllerHandler final : public KeyHandler {
 public:
     explicit ControllerHandler(const std::wstring& moduleDir)
         : controller_([this]() -> UserDefaults& { return defaults(); }) {
-        // 사전 위치: 설치 폴더\Resources\IM (install_tsf.ps1 이 복사). 맥의 Bundle.main 자리.
-        std::wstring res = moduleDir + L"\\Resources\\IM";
-        ResourceLocator::setRoot(res);
-        // 맥은 /usr/share/dict/words(web2)도 쓴다. Windows 에는 없으므로 설치 폴더에 사본이 있으면 쓴다(없으면 맥보다 영어 단어가 적다).
-        std::wstring words = moduleDir + L"\\Resources\\words";
-        if (fileExists(words)) EnglishDetector::systemWordsPath() = fromWide(words);
+        // 사전 위치: 맥의 Bundle.main 자리.
+        ResourceLocator::setRoot(locateResources(moduleDir));
+        // 맥은 /usr/share/dict/words(web2)도 쓴다. Windows 에는 없으므로 사본이 있으면 쓴다(없으면 맥보다 영어 단어가 적다).
+        if (auto words = locateSystemWords(moduleDir)) EnglishDetector::systemWordsPath() = fromWide(*words);
         else EnglishDetector::systemWordsPath().reset();
     }
     void activate(TextInputClient* host) override { controller_.activateServer(host); }

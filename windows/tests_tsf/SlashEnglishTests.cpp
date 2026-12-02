@@ -546,4 +546,11 @@ int main() {
         check(session.isAwaitingFirstKey(), "F-5 시작 직후 첫 키 대기");
         check(session.relocateTrigger(3) && session.triggerRange() == std::optional<NSRange>(NSRange{3, 1}), "F-5 시작 자리 다시 잡기");
         check(step(session, Str(U"o"), 0, 0, true, context(4)) == Action::passThrough && session.isActive(), "F-5 다시 잡은 자리로 계속");
-        check(!session.isAwaitingFirstKey() && !session.relocateTrigger(0) && session.triggerRange() == std::optional<NSRange>(
+        check(!session.isAwaitingFirstKey() && !session.relocateTrigger(0) && session.triggerRange() == std::optional<NSRange>(NSRange{3, 1}),
+              "F-5 첫 키 뒤에는 바꾸지 않음");
+        session.reset();
+        check(!session.isAwaitingFirstKey() && !session.relocateTrigger(0), "F-5 세션 밖에서는 바꾸지 않음");
+    }
+    std::printf("SlashEnglishTests: %d passed, %d failed\n", checks, failed);
+    return failed ? 1 : 0;
+}

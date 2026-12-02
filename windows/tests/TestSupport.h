@@ -99,6 +99,10 @@ inline void expect(long long actual, long long expected, const Str& label) {
 }
 inline void expect(int actual, int expected, const Str& label) { expect((long long)actual, (long long)expected, label); }
 inline void expect(size_t actual, int expected, const Str& label) { expect((long long)actual, (long long)expected, label); }
+/// 정수 종류가 섞인 expect(Swift Int 하나로 통일된 비교) — 위 정확 일치 오버로드가 없을 때만 쓰인다.
+template <class A, class B>
+    requires(std::is_integral_v<A> && std::is_integral_v<B> && !std::is_same_v<A, bool> && !std::is_same_v<B, bool>)
+inline void expect(A actual, B expected, const Str& label) { expect((long long)actual, (long long)expected, label); }
 
 // ---------- Helpers ----------
 inline bool kbHasJamo(Char c) { return KeyboardLayout2Set::jamo(c).has_value(); }
@@ -246,13 +250,22 @@ struct SeededGenerator {
     }
     /// RandomNumberGenerator.next(upperBound:) — Lemire 곱셈 + 거부 (UInt64)
     uint64_t nextUpperBound(uint64_t upperBound) {
+        // multipliedFullWidth — __int128 이 없는 i686 에서도 같게 64x64→128 을 직접 계산한다.
+        auto mul = [](uint64_t a, uint64_t b, uint64_t& hi, uint64_t& lo) {
+            uint64_t aL = a & 0xFFFFFFFFull, aH = a >> 32, bL = b & 0xFFFFFFFFull, bH = b >> 32;
+            uint64_t ll = aL * bL, lh = aL * bH, hl = aH * bL, hh = aH * bH;
+            uint64_t mid = (ll >> 32) + (lh & 0xFFFFFFFFull) + (hl & 0xFFFFFFFFull);
+            lo = (mid << 32) | (ll & 0xFFFFFFFFull);
+            hi = hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+        };
         uint64_t random = next();
-        unsigned __int128 m = (unsigned __int128)random * upperBound;
-        if ((uint64_t)m < upperBound) {
+        uint64_t mHi, mLo;
+        mul(random, upperBound, mHi, mLo);
+        if (mLo < upperBound) {
             uint64_t t = (0 - upperBound) % upperBound;
-            while ((uint64_t)m < t) { random = next(); m = (unsigned __int128)random * upperBound; }
+            while (mLo < t) { random = next(); mul(random, upperBound, mHi, mLo); }
         }
-        return (uint64_t)(m >> 64);
+        return mHi;
     }
     /// 같은 함수의 UInt32 판
     uint32_t nextUpperBound32(uint32_t upperBound) {

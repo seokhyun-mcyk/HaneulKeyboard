@@ -14,6 +14,71 @@
 
 namespace haneul::test {
 
+// Swift `.first` / `.last` (빈 배열이면 nil)
+template <class V> static auto firstOf(const V& v) { using T = std::decay_t<decltype(*v.begin())>; return v.empty() ? std::optional<T>() : std::optional<T>(*v.begin()); }
+template <class V> static auto lastOf(const V& v) { using T = std::decay_t<decltype(*v.begin())>; return v.empty() ? std::optional<T>() : std::optional<T>(*std::prev(v.end())); }
+
+// Swift URLComponents(url:resolvingAgainstBaseURL: false) 의 테스트용 대역 — scheme·path·queryItems(퍼센트 디코딩, `+` 는 그대로).
+struct TestQueryItem { Str name; std::optional<Str> value; };
+struct TestURLComponents { std::optional<Str> scheme; Str path; std::optional<std::vector<TestQueryItem>> queryItems; };
+static Str percentDecoded(const Str& s) {
+    std::string bytes;
+    auto hex = [](Char c) -> int { if (c >= U'0' && c <= U'9') return int(c - U'0'); if (c >= U'a' && c <= U'f') return int(c - U'a' + 10); if (c >= U'A' && c <= U'F') return int(c - U'A' + 10); return -1; };
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (s[i] == U'%' && i + 2 < s.size() + 0 && hex(s[i + 1]) >= 0 && hex(s[i + 2]) >= 0) { bytes.push_back(char(hex(s[i + 1]) * 16 + hex(s[i + 2]))); i += 2; }
+        else bytes += toUtf8(Str(1, s[i]));
+    }
+    return fromUtf8(bytes);
+}
+static std::optional<TestURLComponents> urlComponents(const URL& url) {
+    const Str& s = url.absoluteString;
+    TestURLComponents c;
+    size_t colon = s.find(U':');
+    if (colon == Str::npos) return std::nullopt;
+    c.scheme = s.substr(0, colon);
+    Str rest = s.substr(colon + 1);
+    if (auto hashAt = rest.find(U'#'); hashAt != Str::npos) rest = rest.substr(0, hashAt);
+    Str query; bool hasQuery = false;
+    if (auto q = rest.find(U'?'); q != Str::npos) { query = rest.substr(q + 1); rest = rest.substr(0, q); hasQuery = true; }
+    if (hasPrefix(rest, U"//")) { auto slash = rest.find(U'/', 2); rest = slash == Str::npos ? Str() : rest.substr(slash); }
+    c.path = percentDecoded(rest);
+    if (hasQuery) {
+        std::vector<TestQueryItem> items;
+        size_t start = 0;
+        while (start <= query.size()) {
+            size_t amp = query.find(U'&', start);
+            Str part = query.substr(start, amp == Str::npos ? Str::npos : amp - start);
+            auto eq = part.find(U'=');
+            if (eq == Str::npos) items.push_back({percentDecoded(part), std::nullopt});
+            else items.push_back({percentDecoded(part.substr(0, eq)), percentDecoded(part.substr(eq + 1))});
+            if (amp == Str::npos) break;
+            start = amp + 1;
+        }
+        c.queryItems = items;
+    }
+    return c;
+}
+/// try! String(contentsOfFile:encoding: .utf8) — 없으면 원본처럼 멈춘다.
+static Str readTextOrDie(const Str& path) {
+    auto d = readFile(path);
+    if (!d) { std::printf("FATAL: cannot read %s\n", U8(path).c_str()); std::abort(); }
+    return fromUtf8(std::string(d->begin(), d->end()));
+}
+/// `.split(separator: "\n").map(String.init).filter { !$0.hasPrefix("#") && !$0.isEmpty }` (Windows CRLF 체크아웃이면 \r 을 뗀다)
+static StrList nonCommentLines(const Str& text) {
+    StrList out; Str cur;
+    auto flush = [&] { if (!cur.empty() && cur.back() == U'\r') cur.pop_back(); if (!cur.empty() && cur[0] != U'#') out.push_back(cur); cur.clear(); };
+    for (Char c : text) { if (c == U'\n') flush(); else cur += c; }
+    flush();
+    return out;
+}/// `components.queryItems?.first { $0.name == name }?.value`
+static std::optional<Str> queryValue(const TestURLComponents& c, const Str& name) {
+    if (!c.queryItems) return std::nullopt;
+    for (auto& q : *c.queryItems) if (q.name == name) return q.value;
+    return std::nullopt;
+}
+static std::optional<Str> queryValue(const std::optional<TestURLComponents>& c, const Str& name) { return c ? queryValue(*c, name) : std::nullopt; }
+
 void runComposerMainBody() {
     auto& flags = composerMainFlags();
     const bool hasCommon = flags.hasCommon, hasModern = flags.hasModern, hasNames = flags.hasNames, hasNamesExtra = flags.hasNamesExtra;
@@ -731,11 +796,11 @@ void runComposerMainBody() {
 
         // ── 앱 이동: 목적지는 항상 고정 이름 (P2-1) ──
         expect(
-            AppMoveDecision::destinationURL().path, U"/Applications/HaneulKeyboard.app",
+            AppMoveDecision::destinationURL().path(), U"/Applications/HaneulKeyboard.app",
             U"앱 이동: 목적지 파일명 고정"
         );
         expect(
-            AppMoveDecision::destinationURL(U"/tmp/apps").path,
+            AppMoveDecision::destinationURL(U"/tmp/apps").path(),
             U"/tmp/apps/HaneulKeyboard.app", U"앱 이동: 목적지 디렉터리 반영"
         );
 
@@ -754,7 +819,7 @@ void runComposerMainBody() {
         );
         expect(
             AppMoveDecision::isAlreadyInPlace(
-                bundlePath: U"/private/var/folders/ab/AppTranslocation/X/d/HaneulKeyboard.app"
+                U"/private/var/folders/ab/AppTranslocation/X/d/HaneulKeyboard.app"
             ),
             false, U"앱 이동: translocated 임시본은 이동 대상"
         );
@@ -766,19 +831,19 @@ void runComposerMainBody() {
         // ── 앱 이동: 목적지를 덮어써도 되는가 (P2-1 회귀 방지) ──
         expect(
             AppMoveDecision::canReplaceDestination(
-                destinationBundleID: U"com.hyunjincho.haneulkeyboard", true
+                U"com.hyunjincho.haneulkeyboard", true
             ),
             true, U"앱 이동: 우리 앱 + 같은 Team → 교체 허용"
         );
         expect(
             AppMoveDecision::canReplaceDestination(
-                destinationBundleID: U"com.someone.other", true
+                U"com.someone.other", true
             ),
             false, U"앱 이동: 관계없는 앱은 서명이 유효해도 교체 금지"
         );
         expect(
             AppMoveDecision::canReplaceDestination(
-                destinationBundleID: U"com.hyunjincho.haneulkeyboard", false
+                U"com.hyunjincho.haneulkeyboard", false
             ),
             false, U"앱 이동: bundle ID가 같아도 Team이 다르면 교체 금지"
         );
@@ -806,19 +871,19 @@ void runComposerMainBody() {
         auto trashedApp = U"/Users/x/.Trash/HaneulKeyboard.app";
         auto stale = U"/Users/x/Downloads/HaneulKeyboard.app";   // LS 캐시엔 있지만 디스크엔 없음
         expect(
-            OrphanDecision::classify({stale, trashedApp, liveApp}) { $0 != stale; } == .present,
+            OrphanDecision::classify({stale, trashedApp, liveApp}, [&](const Str& p) { return p != stale; }) == OrphanDecision::AppPresence::present,
             true, U"연동: 휴지통 밖 복사본이 하나라도 살아 있으면 present (업데이트 중 옛 번들이 휴지통에 있어도)"
         );
         expect(
-            OrphanDecision::classify({stale, trashedApp}) { $0 != stale; } == .trashed,
+            OrphanDecision::classify({stale, trashedApp}, [&](const Str& p) { return p != stale; }) == OrphanDecision::AppPresence::trashed,
             true, U"연동: 살아 있는 게 휴지통 사본뿐이면 trashed"
         );
         expect(
-            OrphanDecision::classify({stale, liveApp}) { _ in false; } == .missing,
+            OrphanDecision::classify({stale, liveApp}, [](const Str&) { return false; }) == OrphanDecision::AppPresence::missing,
             true, U"연동: 아무것도 실재하지 않으면 missing (LS 캐시 잔재는 무시)"
         );
         expect(
-            OrphanDecision::classify({}) { _ in true; } == .missing,
+            OrphanDecision::classify({}, [](const Str&) { return true; }) == OrphanDecision::AppPresence::missing,
             true, U"연동: 후보 자체가 없으면 missing"
         );
 
@@ -830,36 +895,37 @@ void runComposerMainBody() {
 
         // ── 2026-09-20 (#47, 리뷰 F-1): LaunchServices 후보의 휴지통 경로도 같은 inode 검사를 거친다 ──
         auto oldTrashedCopy = U"/Users/x/.Trash/HaneulKeyboard 옛버전.app";   // inode 불일치 → accept false
-        auto filtered = OrphanDecision::filterTrashedCandidates({liveApp, trashedApp, oldTrashedCopy}) { $0 == trashedApp; }
-        expect(filtered.joined(U"|"), {liveApp, trashedApp}.joined(U"|"), U"연동: 휴지통 밖은 그대로, 휴지통 안은 accept 통과분만 남는다");
+        auto filtered = OrphanDecision::filterTrashedCandidates({liveApp, trashedApp, oldTrashedCopy}, [&](const Str& p) { return p == trashedApp; });
+        expect(joined(filtered, U"|"), joined(StrList{liveApp, trashedApp}, U"|"), U"연동: 휴지통 밖은 그대로, 휴지통 안은 accept 통과분만 남는다");
         expect(
-            OrphanDecision::filterTrashedCandidates({liveApp, oldTrashedCopy}) { _ in false; }.joined(U"|"),
+            joined(OrphanDecision::filterTrashedCandidates({liveApp, oldTrashedCopy}, [](const Str&) { return false; }), U"|"),
             liveApp, U"연동: accept가 전부 거부해도 휴지통 밖 경로는 영향 없음"
         );
         expect(
-            OrphanDecision::classify(OrphanDecision::filterTrashedCandidates({stale, oldTrashedCopy}) { _ in false; }) { $0 != stale; } == .missing,
+            OrphanDecision::classify(OrphanDecision::filterTrashedCandidates({stale, oldTrashedCopy}, [](const Str&) { return false; }), [&](const Str& p) { return p != stale; }) == OrphanDecision::AppPresence::missing,
             true, U"연동: 기각된 옛 사본만 남으면 trashed(2분)가 아니라 missing(30분 유예)"
         );
         expect(
-            OrphanDecision::classify(OrphanDecision::filterTrashedCandidates({stale, trashedApp}) { $0 == trashedApp; }) { $0 != stale; } == .trashed,
+            OrphanDecision::classify(OrphanDecision::filterTrashedCandidates({stale, trashedApp}, [&](const Str& p) { return p == trashedApp; }), [&](const Str& p) { return p != stale; }) == OrphanDecision::AppPresence::trashed,
             true, U"연동: inode가 맞는 휴지통 사본은 종전대로 trashed"
         );
 
         // ── 정리 실행 판단: 어떤 관찰도 한 번으로는 정리하지 않는다 (리뷰 B-1) ──
-        auto t0 = Date(1_000_000);
-        func decide(_ p: OrphanDecision::AppPresence, Date?, TimeInterval) -> Bool {
-            OrphanDecision::shouldSelfRemove(p, prev, t0.addingTimeInterval(after),
-                                            trashedInterval: 120, 1800);
-        }
-        expect(decide(.present, t0, 9_999), false, U"연동: present면 이전 관찰과 무관하게 정리 안 함");
-        expect(decide(.trashed, std::nullopt, 0), false, U"연동: 휴지통 첫 관찰은 대기(제자리에 놓기 유예)");
-        expect(decide(.trashed, t0, 119), false, U"연동: 휴지통 두 번째가 유예 미만이면 대기");
-        expect(decide(.trashed, t0, 120), true, U"연동: 휴지통 두 번째가 유예 이상이면 정리");
-        expect(decide(.missing, std::nullopt, 0), false, U"연동: missing 첫 관찰은 대기(앱 교체·볼륨 마운트 오탐 방지)");
-        expect(decide(.missing, t0, 1799), false, U"연동: missing 두 번째가 간격 미만이면 아직 대기");
-        expect(decide(.missing, t0, 1800), true, U"연동: missing 두 번째가 간격 이상이면 정리");
-        expect(decide(.missing, t0, 120), false, U"연동: 휴지통을 비워 missing이 되면 긴 유예를 다시 요구");
-        expect(decide(.trashed, t0, 120), true, U"연동: missing 뒤 trashed로 바뀌어도 부재 관찰은 이어 센다");
+        auto t0 = Date::timeIntervalSince1970(1000000);
+        using AppPresence = OrphanDecision::AppPresence;
+        auto decide = [&](AppPresence p, std::optional<Date> prev, TimeInterval after) -> bool {
+            return OrphanDecision::shouldSelfRemove(p, prev, t0.addingTimeInterval(after),
+                                                    120, 1800);
+        };
+        expect(decide(AppPresence::present, t0, 9999), false, U"연동: present면 이전 관찰과 무관하게 정리 안 함");
+        expect(decide(AppPresence::trashed, std::nullopt, 0), false, U"연동: 휴지통 첫 관찰은 대기(제자리에 놓기 유예)");
+        expect(decide(AppPresence::trashed, t0, 119), false, U"연동: 휴지통 두 번째가 유예 미만이면 대기");
+        expect(decide(AppPresence::trashed, t0, 120), true, U"연동: 휴지통 두 번째가 유예 이상이면 정리");
+        expect(decide(AppPresence::missing, std::nullopt, 0), false, U"연동: missing 첫 관찰은 대기(앱 교체·볼륨 마운트 오탐 방지)");
+        expect(decide(AppPresence::missing, t0, 1799), false, U"연동: missing 두 번째가 간격 미만이면 아직 대기");
+        expect(decide(AppPresence::missing, t0, 1800), true, U"연동: missing 두 번째가 간격 이상이면 정리");
+        expect(decide(AppPresence::missing, t0, 120), false, U"연동: 휴지통을 비워 missing이 되면 긴 유예를 다시 요구");
+        expect(decide(AppPresence::trashed, t0, 120), true, U"연동: missing 뒤 trashed로 바뀌어도 부재 관찰은 이어 센다");
 
         // ── 번들 삭제 허용 범위: 사용자 도메인만 ──
         auto userIM = U"/Users/x/Library/Input Methods";
@@ -883,28 +949,30 @@ void runComposerMainBody() {
         // ── 2026-11-07 (#176, 오너 결정): 메인 앱 찾기는 응용 프로그램 폴더까지만 ──
         // 키 입력을 보는 입력기가 데스크탑·다운로드·문서 폴더를 뒤지면 macOS 권한 창을 부를 수 있다.
         auto orphanRoots = OrphanDecision::scanRoots(U"/Users/x");
-        expect(orphanRoots.map(\.path).joined(U"|"), U"/Applications|/Users/x/Applications", U"연동: 스캔은 /Applications·~/Applications만");
-        expect(orphanRoots.allSatisfy { $0.depth == 2; }, true, U"연동: Utilities 같은 하위 폴더 한 단계까지 본다");
+        expect([&] { StrList r; for (auto& x : orphanRoots) r.push_back(x.path); return joined(r, U"|"); }(), U"/Applications|/Users/x/Applications", U"연동: 스캔은 /Applications·~/Applications만");
+        expect(std::all_of(orphanRoots.begin(), orphanRoots.end(), [](const OrphanDecision::ScanRoot& r) { return r.depth == 2; }), true, U"연동: Utilities 같은 하위 폴더 한 단계까지 본다");
         for (auto&& sourcePath : std::vector<Str>{U"IMESources/OrphanWatcher.swift", U"IMESources/OrphanDecision.swift"}) {
-            auto source = (try? String(sourcePath, .utf8)) ?? U"";
-            expect(!source.isEmpty && ![U"Desktop", U"Downloads", U"Documents"].contains { source.contains($0); }, true,
+            const StrList protectedNames{U"Desktop", U"Downloads", U"Documents"};
+            auto sourceData = readFile(sourcePath);
+            Str source = sourceData ? fromUtf8(std::string(sourceData->begin(), sourceData->end())) : Str(U"");
+            expect(!source.empty() && !std::any_of(protectedNames.begin(), protectedNames.end(), [&](const Str& n) { return contains(source, n); }), true,
                    (Str(U"연동: ") + toS(sourcePath) + U"에 보호 폴더 이름이 없다"));
         }
-        let orphanTree: {String: {String}} = {
-            U"/Applications": {U"HaneulKeyboard.app", U"Other.app", U"Utilities", U".hidden", U"notes.txt"},
-            U"/Applications/Utilities": {U"Copy.app", U"Deep"},
-            U"/Applications/Utilities/Deep": {U"TooDeep.app"},
-            U"/Applications/.hidden": {U"Hidden.app"},
-            U"/Users/x/Applications": {},
-        }
-        func orphanScan(_ unreadable: Set<String> = {}) -> [String]? {
-            OrphanDecision::findApps(
-                in: orphanRoots, U"our.id",
-                list: { unreadable.contains($0) ? std::nullopt : orphanTree[$0] ?? {} },
-                isDirectory: { orphanTree[$0] != std::nullopt; },
-                identifier: { $0.hasSuffix(U"Other.app") ? U"other.id" : U"our.id"; });
-        }
-        expect(orphanScan()?.opt(joined(U"|"), U"nil"), U"/Applications/HaneulKeyboard.app|/Applications/Utilities/Copy.app",
+        const std::map<Str, StrList> orphanTree = {
+            {U"/Applications", {U"HaneulKeyboard.app", U"Other.app", U"Utilities", U".hidden", U"notes.txt"}},
+            {U"/Applications/Utilities", {U"Copy.app", U"Deep"}},
+            {U"/Applications/Utilities/Deep", {U"TooDeep.app"}},
+            {U"/Applications/.hidden", {U"Hidden.app"}},
+            {U"/Users/x/Applications", {}},
+        };
+        auto orphanScan = [&](const StrSet& unreadable = {}) -> std::optional<StrList> {
+            return OrphanDecision::findApps(
+                orphanRoots, U"our.id",
+                [&](const Str& p) -> std::optional<StrList> { if (unreadable.count(p)) return std::nullopt; auto it = orphanTree.find(p); return it == orphanTree.end() ? StrList{} : it->second; },
+                [&](const Str& p) { return orphanTree.count(p) > 0; },
+                [](const Str& p) -> std::optional<Str> { return hasSuffix(p, U"Other.app") ? Str(U"other.id") : Str(U"our.id"); });
+        };
+        expect([&] { auto r = orphanScan(); return r ? joined(*r, U"|") : Str(U"nil"); }(), U"/Applications/HaneulKeyboard.app|/Applications/Utilities/Copy.app",
                U"연동: 우리 앱만 찾고, 깊이 제한·숨김 폴더·남의 앱은 제외");
         expect(!(orphanScan({U"/Applications"})).has_value(), true, U"연동: 응용 프로그램 폴더를 못 읽으면 관찰 불가(정리 보류)");
         expect(!(orphanScan({U"/Users/x/Applications"})).has_value(), true, U"연동: ~/Applications를 못 읽으면 관찰 불가(정리 보류)");
@@ -918,7 +986,7 @@ void runComposerMainBody() {
         // 흡수되고(handleApostrophe), 커밋 때 통째로 판정된다.
 
         // (a) 축약형 소사전 — 목록 전체를 실제 키 시뮬레이션으로 검증.
-        auto contractionCases = {
+        const std::vector<Str> contractionCases = {
             U"i'm", U"i'll", U"i've", U"i'd",
             U"you're", U"you'll", U"you've", U"you'd",
             U"we're", U"we'll", U"we've", U"we'd",
@@ -938,13 +1006,13 @@ void runComposerMainBody() {
             U"here's", U"where's", U"how's", U"when's", U"why's",
             U"let's",
             U"o'clock", U"y'all", U"ma'am",
-        }
+        };
         for (auto&& w : contractionCases) {
             expect(typeViaController(w).committedText(), w, (Str(U"축약형: ") + toS(w)));
         }
         // 소사전에 단어를 추가하고 테스트를 빼먹는 일이 없게 개수를 맞물려 둔다.
         expect(
-            contractionCases.count, Contractions::words.count,
+            (long long)contractionCases.size(), (long long)Contractions::words().size(),
             U"축약형: 테스트 표가 소사전 전 항목을 덮는지"
         );
 
@@ -1007,14 +1075,14 @@ void runComposerMainBody() {
         {
             FakeClient client;
             KoreanComposer composer;
-            typeKeyViaController(U"i", composer, client);
-            typeKeyViaController(U"'", composer, client);
+            typeKeyViaController(U'i', composer, client);
+            typeKeyViaController(U'\'', composer, client);
             expect(client.marked, U"ㅑ'", U"축약형: 조합 중 '가 marked text에 보임");
             expect(composer.deleteBackward(client), true, U"축약형: Backspace를 composer가 흡수");
             expect(client.marked, U"ㅑ", U"축약형: Backspace가 ' 유닛을 통째로 삭제");
-            typeKeyViaController(U"'", composer, client);
+            typeKeyViaController(U'\'', composer, client);
             expect(client.marked, U"ㅑ'", U"축약형: 지운 뒤 '를 다시 넣을 수 있음(상태 플래그가 아님)");
-            typeKeyViaController(U"m", composer, client);
+            typeKeyViaController(U'm', composer, client);
             expect(client.marked, U"ㅑ'ㅡ", U"축약형: ' 뒤로도 조합이 이어짐");
             composer.commit(client); // passive = 클릭/포커스 이동
             expect(client.committedText(), U"ㅑ'ㅡ", U"축약형: passive 커밋은 보이는 그대로");
@@ -1060,7 +1128,7 @@ void runComposerMainBody() {
 
         // 되돌리기 좌표 로직 (순수함수 resolveToggle) — `'`가 낀 단어도 통째로
         auto ct1 = KoreanComposer::resolveToggle(
-            before: U"i'm ", U"i'm", U"ㅑ'ㅡ", true);
+            U"i'm ", U"i'm", U"ㅑ'ㅡ", true);
         expect(OPTF(ct1, text, U""), U"ㅑ'ㅡ", U"축약형 되돌리기: i'm → ㅑ'ㅡ");
         expect(
             (OPTF(ct1, replaceLen, -1)) == 3 && (OPTF(ct1, offsetFromEnd, -1)) == 4, true,
@@ -1068,30 +1136,30 @@ void runComposerMainBody() {
         );
         expect(
             OPTF(KoreanComposer::resolveToggle(
-                before: U"ㅑ'ㅡ ", U"i'm", U"ㅑ'ㅡ", true), text, U""),
+                U"ㅑ'ㅡ ", U"i'm", U"ㅑ'ㅡ", true), text, U""),
             U"i'm", U"축약형 되돌리기: ㅑ'ㅡ → i'm 역토글"
         );
         expect(
             OPTF(KoreanComposer::resolveToggle(
-                before: U"go i'm ", U"i'm", U"ㅑ'ㅡ", false), text, U""),
+                U"go i'm ", U"i'm", U"ㅑ'ㅡ", false), text, U""),
             U"ㅑ'ㅡ", U"축약형 되돌리기: 앞에 단어가 있어도 좌측경계 통과"
         );
         // 저장된 전체 쌍은 끝의 아포스트로피까지 되돌린다.
         expect(OPTF(KoreanComposer::resolveToggle(U"i' ", U"i'", U"ㅑ'",
-                                             atDocStart: true), text, U""),
+                                             true), text, U""),
                U"ㅑ'", U"축약형 되돌리기: 끝의 아포스트로피 포함");
 
         // Contractions 순수함수
-        expect(Contractions::isApostrophe(U"'"), true, U"Contractions: U+0027");
-        expect(Contractions::isApostrophe(U"\U00002019"), true, U"Contractions: U+2019");
-        expect(Contractions::isApostrophe(U"\""), false, U"Contractions: 큰따옴표는 아님");
+        expect(Contractions::isApostrophe(U'\''), true, U"Contractions: U+0027");
+        expect(Contractions::isApostrophe(U'\U00002019'), true, U"Contractions: U+2019");
+        expect(Contractions::isApostrophe(U'"'), false, U"Contractions: 큰따옴표는 아님");
         expect(
             Contractions::normalizedKey(Str(U"I\U00002019M")), U"i'm",
             U"Contractions: 조회용 정규화(대문자+U+2019)"
         );
         auto splitDont = Contractions::split(Str(U"don't"));
-        expect(String(splitDont?.base ?? {}), U"don", U"Contractions: base 분리");
-        expect(String(splitDont?.suffix ?? {}), U"t", U"Contractions: suffix 분리");
+        expect(OPTF(splitDont, base, U""), U"don", U"Contractions: base 분리");
+        expect(OPTF(splitDont, suffix, U""), U"t", U"Contractions: suffix 분리");
         expect(!(Contractions::split(Str(U"apple"))).has_value(), true, U"Contractions: '가 없으면 nil");
         expect(Contractions::matchesDictionary(Str(U"Don't")), true, U"Contractions: 소사전 대소문자 무시");
         expect(Contractions::matchesDictionary(Str(U"don'x")), false, U"Contractions: 소사전 미등재");
@@ -1104,51 +1172,52 @@ void runComposerMainBody() {
         // SDK 실측: capsLock 1<<16 · shift 1<<17 · control 1<<18 · option 1<<19 · command 1<<20 ·
         // function 1<<23 · deviceIndependentFlagsMask 0xFFFF0000). RevertKey.Modifiers 상수가
         // SDK와 어긋나면 여기서 잡힌다 — 테스트 하네스는 AppKit을 못 불러 상수를 직접 못 읽는다.
-        let mCapsLock: UInt = 0x10000;
-        let mShift: UInt = 0x20000;
-        let mControl: UInt = 0x40000;
-        let mOption: UInt = 0x80000;
-        let mCommand: UInt = 0x100000;
-        let mFunction: UInt = 0x800000;
+        const uint64_t mCapsLock = 0x10000;
+        const uint64_t mShift = 0x20000;
+        const uint64_t mControl = 0x40000;
+        const uint64_t mOption = 0x80000;
+        const uint64_t mCommand = 0x100000;
+        const uint64_t mFunction = 0x800000;
         expect(
-            RevertKey::Modifiers.capsLock.rawValue == mCapsLock
-                && RevertKey::Modifiers.shift.rawValue == mShift
-                && RevertKey::Modifiers.control.rawValue == mControl
-                && RevertKey::Modifiers.option.rawValue == mOption
-                && RevertKey::Modifiers.command.rawValue == mCommand
-                && RevertKey::Modifiers.function.rawValue == mFunction
-                && RevertKey::Modifiers.deviceIndependentMask.rawValue == 0xFFFF_0000,
+            RevertKey::Modifiers::capsLock().rawValue == mCapsLock
+                && RevertKey::Modifiers::shift().rawValue == mShift
+                && RevertKey::Modifiers::control().rawValue == mControl
+                && RevertKey::Modifiers::option().rawValue == mOption
+                && RevertKey::Modifiers::command().rawValue == mCommand
+                && RevertKey::Modifiers::function().rawValue == mFunction
+                && RevertKey::Modifiers::deviceIndependentMask().rawValue == 0xFFFF0000ull,
             true, U"RevertKey: 수정자 비트 = NSEvent.ModifierFlags SDK 값"
         );
         expect(RevertKey::spaceKeyCode == 49, true, U"RevertKey: Space 키코드 49");
-        expect(RevertKey::defaultsKey, U"haneul.revertKey", U"RevertKey: 저장 키 이름");
-        expect(RevertKey::allCases.count, 4, U"RevertKey: 고정 후보 4종");
+        expect(RevertKey::defaultsKey(), U"haneul.revertKey", U"RevertKey: 저장 키 이름");
+        expect(RevertKey::allCases().size(), 4, U"RevertKey: 고정 후보 4종");
         expect(
-            RevertKey::allCases.contains { $0.requiredModifiers == {.control} }, false,
+            std::any_of(RevertKey::allCases().begin(), RevertKey::allCases().end(), [](const RevertKey& k) { return k.requiredModifiers() == RevertKey::Modifiers::control(); }), false,
             U"RevertKey: Ctrl+Space는 후보에 없다(macOS 입력 소스 전환 키)"
         );
-        expect(RevertKey::default == .shiftSpace, true, U"RevertKey: 기본값 Shift+Space");
-        expect(RevertKey::resolve(std::nullopt) == .shiftSpace, true, U"RevertKey: 저장값 없음 → 기본값");
-        expect(RevertKey::resolve(U"") == .shiftSpace, true, U"RevertKey: 빈 문자열 → 기본값");
-        expect(RevertKey::resolve(U"controlSpace") == .shiftSpace, true, U"RevertKey: 모르는 값 → 기본값");
-        expect(RevertKey::resolve(U"ShiftSpace") == .shiftSpace, true, U"RevertKey: 대소문자 틀린 값 → 기본값(rawValue 정확 일치)");
-        expect(RevertKey::resolve(U"optionSpace") == .optionSpace, true, U"RevertKey: optionSpace 해석");
-        expect(RevertKey::resolve(U"controlShiftSpace") == .controlShiftSpace, true, U"RevertKey: controlShiftSpace 해석");
-        expect(RevertKey::resolve(U"optionShiftSpace") == .optionShiftSpace, true, U"RevertKey: optionShiftSpace 해석");
-        for (auto&& key : RevertKey::allCases) {
-            expect(RevertKey::resolve(key.rawValue) == key, true, (Str(U"RevertKey: rawValue 왕복 ") + toS(key.rawValue)));
-            expect(key.displayName.isEmpty, false, (Str(U"RevertKey: 표시 이름 있음 ") + toS(key.rawValue)));
+        expect(RevertKey::defaultKey() == RevertKey::shiftSpace, true, U"RevertKey: 기본값 Shift+Space");
+        expect(RevertKey::resolve(std::nullopt) == RevertKey::shiftSpace, true, U"RevertKey: 저장값 없음 → 기본값");
+        expect(RevertKey::resolve(U"") == RevertKey::shiftSpace, true, U"RevertKey: 빈 문자열 → 기본값");
+        expect(RevertKey::resolve(U"controlSpace") == RevertKey::shiftSpace, true, U"RevertKey: 모르는 값 → 기본값");
+        expect(RevertKey::resolve(U"ShiftSpace") == RevertKey::shiftSpace, true, U"RevertKey: 대소문자 틀린 값 → 기본값(rawValue 정확 일치)");
+        expect(RevertKey::resolve(U"optionSpace") == RevertKey::optionSpace, true, U"RevertKey: optionSpace 해석");
+        expect(RevertKey::resolve(U"controlShiftSpace") == RevertKey::controlShiftSpace, true, U"RevertKey: controlShiftSpace 해석");
+        expect(RevertKey::resolve(U"optionShiftSpace") == RevertKey::optionShiftSpace, true, U"RevertKey: optionShiftSpace 해석");
+        for (auto&& key : RevertKey::allCases()) {
+            expect(RevertKey::resolve(key.rawValue()) == key, true, (Str(U"RevertKey: rawValue 왕복 ") + toS(key.rawValue())));
+            expect(key.displayName().empty(), false, (Str(U"RevertKey: 표시 이름 있음 ") + toS(key.rawValue())));
         }
 
-        let space: UInt16 = 49;
-        let combos: {(RevertKey, UInt, String)} = {
-            (.shiftSpace, mShift, U"Shift+Space"),
-            (.optionSpace, mOption, U"Option+Space"),
-            (.controlShiftSpace, mControl | mShift, U"Ctrl+Shift+Space"),
-            (.optionShiftSpace, mOption | mShift, U"Option+Shift+Space"),
-        }
+        const uint16_t space = 49;
+        struct RevertCombo { RevertKey key; uint64_t mods; Str name; };
+        const std::vector<RevertCombo> combos = {
+            {RevertKey::shiftSpace, mShift, U"Shift+Space"},
+            {RevertKey::optionSpace, mOption, U"Option+Space"},
+            {RevertKey::controlShiftSpace, mControl | mShift, U"Ctrl+Shift+Space"},
+            {RevertKey::optionShiftSpace, mOption | mShift, U"Option+Shift+Space"},
+        };
         for (auto&& combo : combos) {
-            auto key = combo.key, mods = combo.mods, name = combo.name;
+            auto key = combo.key; auto mods = combo.mods; auto name = combo.name;
             expect(key.matches(space, mods), true, (Str(U"RevertKey ") + toS(name) + U": 정확 일치"));
             expect(key.matches(space, mods | mCapsLock), true, (Str(U"RevertKey ") + toS(name) + U": capsLock 무시(한글 모드)"));
             expect(key.matches(space, mods | mFunction), true, (Str(U"RevertKey ") + toS(name) + U": function 무시"));
@@ -1158,14 +1227,14 @@ void runComposerMainBody() {
             expect(key.matches(36, mods), false, (Str(U"RevertKey ") + toS(name) + U": Space 아닌 키(Return)"));
             expect(key.matches(space, 0), false, (Str(U"RevertKey ") + toS(name) + U": 수정자 없는 Space"));
             expect(key.matches(space, mCapsLock), false, (Str(U"RevertKey ") + toS(name) + U": capsLock만 붙은 Space"));
-            for (auto&& other : combos where other.key != key) {
+            for (auto&& other : combos) { if (other.key == key) continue;
                 expect(key.matches(space, other.mods), false, (Str(U"RevertKey ") + toS(name) + U": " + toS(other.name) + U" 조합은 아님"));
             }
         }
 
         // MARK: 앱별 자동 변환 끄기 (#54, 2026-09-21) — AutoConvertPolicy 순수 판정
-        auto disabledApps = {U"com.apple.Terminal", U"com.mitchellh.ghostty"}
-        expect(AutoConvertPolicy::disabledAppsKey, U"haneul.disabledAppBundleIDs", U"앱별 끄기: 저장 키 이름");
+        const StrList disabledApps = {U"com.apple.Terminal", U"com.mitchellh.ghostty"};
+        expect(AutoConvertPolicy::disabledAppsKey(), U"haneul.disabledAppBundleIDs", U"앱별 끄기: 저장 키 이름");
         expect(
             AutoConvertPolicy::allowed(true, disabledApps, U"com.apple.Terminal"),
             false, U"앱별 끄기: 목록에 있는 앱 → 변환 안 함"
@@ -1211,46 +1280,46 @@ void runComposerMainBody() {
             true, U"앱별 끄기: 접두어 함정 아님(정확 일치)"
         );
         expect(
-            AutoConvertPolicy::adding(U"com.apple.Safari", disabledApps).joined(U","),
+            joined(AutoConvertPolicy::adding(U"com.apple.Safari", disabledApps), U","),
             U"com.apple.Terminal,com.mitchellh.ghostty,com.apple.Safari", U"앱별 끄기: 추가는 끝에, 순서 유지"
         );
-        expect(AutoConvertPolicy::adding(U"com.apple.Terminal", disabledApps).count, 2, U"앱별 끄기: 중복 추가 안 됨");
-        expect(AutoConvertPolicy::adding(U" COM.apple.terminal ", disabledApps).count, 2, U"앱별 끄기: 공백·대소문자 다른 중복도 안 됨");
-        expect(AutoConvertPolicy::adding(U"  ", disabledApps).count, 2, U"앱별 끄기: 빈 값 추가 무시");
-        expect(AutoConvertPolicy::adding(U" com.apple.Safari ", {}).joined(U","), U"com.apple.Safari", U"앱별 끄기: 추가 시 공백 정리");
+        expect((long long)AutoConvertPolicy::adding(U"com.apple.Terminal", disabledApps).size(), 2, U"앱별 끄기: 중복 추가 안 됨");
+        expect((long long)AutoConvertPolicy::adding(U" COM.apple.terminal ", disabledApps).size(), 2, U"앱별 끄기: 공백·대소문자 다른 중복도 안 됨");
+        expect((long long)AutoConvertPolicy::adding(U"  ", disabledApps).size(), 2, U"앱별 끄기: 빈 값 추가 무시");
+        expect(joined(AutoConvertPolicy::adding(U" com.apple.Safari ", {}), U","), U"com.apple.Safari", U"앱별 끄기: 추가 시 공백 정리");
         expect(
-            AutoConvertPolicy::removing(U"com.apple.Terminal", disabledApps).joined(U","),
+            joined(AutoConvertPolicy::removing(U"com.apple.Terminal", disabledApps), U","),
             U"com.mitchellh.ghostty", U"앱별 끄기: 제거"
         );
         expect(
-            AutoConvertPolicy::removing(U"COM.MITCHELLH.GHOSTTY", disabledApps).joined(U","),
+            joined(AutoConvertPolicy::removing(U"COM.MITCHELLH.GHOSTTY", disabledApps), U","),
             U"com.apple.Terminal", U"앱별 끄기: 제거도 대소문자 무시"
         );
-        expect(AutoConvertPolicy::removing(U"com.example.none", disabledApps).count, 2, U"앱별 끄기: 없는 항목 제거는 그대로");
-        expect(AutoConvertPolicy::removing(U"", disabledApps).count, 2, U"앱별 끄기: 빈 값 제거는 그대로");
+        expect((long long)AutoConvertPolicy::removing(U"com.example.none", disabledApps).size(), 2, U"앱별 끄기: 없는 항목 제거는 그대로");
+        expect((long long)AutoConvertPolicy::removing(U"", disabledApps).size(), 2, U"앱별 끄기: 빈 값 제거는 그대로");
 
         // ═══ 개인 사전 (#53, 2026-09-21) ═══
         // (a) 판정 순수 함수 — PersonalDictionary.decision
         {
             auto pd = pdForceBlock({U"vismo"}, {U"apple", U"메ㅔㅣㄷ"});
-            expect(pd.decision(U"vismo", U"퍄느ㅐ") == .forceConvert, true, U"PD.decision: force");
-            expect(pd.decision(U"apple", U"메ㅔㅣㄷ") == .block, true, U"PD.decision: block(영어)");
-            expect(pd.decision(U"zzzz", U"메ㅔㅣㄷ") == .block, true, U"PD.decision: block(한글 표기만 일치)");
-            expect(pd.decision(U"apple", U"다른한글") == .block, true, U"PD.decision: block(영어만 일치)");
-            expect(pd.!(decision(U"banana", U"ㅠ무무")).has_value(), true, U"PD.decision: 없음 → nil");
-            expect(pd.decision(U"Vismo", U"퍄느ㅐ") == .forceConvert, true, U"PD.decision: 대문자 키열도 force");
-            expect(pd.decision(U"APPLE", U"x") == .block, true, U"PD.decision: 대문자 키열도 block");
+            expect(pd.decision(U"vismo", U"퍄느ㅐ") == PersonalDictionary::Decision::forceConvert, true, U"PD.decision: force");
+            expect(pd.decision(U"apple", U"메ㅔㅣㄷ") == PersonalDictionary::Decision::block, true, U"PD.decision: block(영어)");
+            expect(pd.decision(U"zzzz", U"메ㅔㅣㄷ") == PersonalDictionary::Decision::block, true, U"PD.decision: block(한글 표기만 일치)");
+            expect(pd.decision(U"apple", U"다른한글") == PersonalDictionary::Decision::block, true, U"PD.decision: block(영어만 일치)");
+            expect(!pd.decision(U"banana", U"ㅠ무무").has_value(), true, U"PD.decision: 없음 → nil");
+            expect(pd.decision(U"Vismo", U"퍄느ㅐ") == PersonalDictionary::Decision::forceConvert, true, U"PD.decision: 대문자 키열도 force");
+            expect(pd.decision(U"APPLE", U"x") == PersonalDictionary::Decision::block, true, U"PD.decision: 대문자 키열도 block");
             auto both = pdForceBlock({U"apple"}, {U"apple"});
-            expect(both.decision(U"apple", U"메ㅔㅣㄷ") == .block, true, U"PD.decision: 양쪽에 있으면 block 우선");
-            expect(PersonalDictionary::empty.!(decision(U"apple", U"메ㅔㅣㄷ")).has_value(), true, U"PD.decision: 빈 사전은 nil");
+            expect(both.decision(U"apple", U"메ㅔㅣㄷ") == PersonalDictionary::Decision::block, true, U"PD.decision: 양쪽에 있으면 block 우선");
+            expect(!PersonalDictionary::empty().decision(U"apple", U"메ㅔㅣㄷ").has_value(), true, U"PD.decision: 빈 사전은 nil");
             // 곱은 아포스트로피 키열도 저장된 직선 따옴표 항목과 맞는다
             auto apo = pdForceBlock({U"y'know"}, {});
-            expect(apo.decision(U"y\U00002019know", U"ㅛ'ㅏㅜㅐㅈ") == .forceConvert, true, U"PD.decision: U+2019 키열 정규화");
+            expect(apo.decision(U"y\U00002019know", U"ㅛ'ㅏㅜㅐㅈ") == PersonalDictionary::Decision::forceConvert, true, U"PD.decision: U+2019 키열 정규화");
         }
         // 정규화 동치 — PersonalDictionary는 메인 앱에도 컴파일되어 Contractions를 못 쓰므로
         // 자체 구현이다. 커밋 때 조회 키(Contractions.normalizedKey)와 어긋나면 여기서 잡힌다.
         for (auto&& sample : std::vector<Str>{U"Apple", U"don\U00002019t", U"I\U00002019M", U"y'know", U"VISMO", U"", U"'", U"Ab'C\U00002019d"}) {
-            expect(PersonalDictionary::normalizedEnglish(sample), Contractions::normalizedKey(Array(sample)),
+            expect(PersonalDictionary::normalizedEnglish(sample), Contractions::normalizedKey(sample),
                    (Str(U"PD.normalizedEnglish == Contractions.normalizedKey: ") + toS(sample)));
         }
         // (a') 입력 정규화 — 설정 앱 검증과 저장 시 정규화가 같은 함수
@@ -1271,9 +1340,9 @@ void runComposerMainBody() {
         {
             // 저장 목록 → 사전: 규칙에 안 맞는 항목은 조용히 버린다
             auto pd = pdLists({U"Vismo", U"", U"메ㅔㅣㄷ", U"ok"}, {U"Apple", U"메ㅔㅣㄷ", U"  ", U"a b"});
-            expect(pd.force == {U"vismo", U"ok"}, true, U"PD(list): force 정규화·필터");
-            expect(pd.block == {U"apple", U"메ㅔㅣㄷ"}, true, U"PD(list): block 정규화·필터");
-            expect(pdLists({}, {}) == .empty, true, U"PD(list): 빈 목록 = empty");
+            expect(pd.force == std::set<Str>{U"vismo", U"ok"}, true, U"PD(list): force 정규화·필터");
+            expect(pd.block == std::set<Str>{U"apple", U"메ㅔㅣㄷ"}, true, U"PD(list): block 정규화·필터");
+            expect(pdLists({}, {}) == PersonalDictionary::empty(), true, U"PD(list): 빈 목록 = empty");
         }
 
         // (b) composer 통합 — 사전 판정 앞뒤로 합성
@@ -1290,7 +1359,7 @@ void runComposerMainBody() {
             typeWithPersonalDictionary(U"vismol", pdForce({U"vismol"}), false).client.committedText(),
             U"퍄느ㅐㅣ", U"PD force: 자동 변환 꺼짐이면 force도 무력(마스터 스위치가 위)");
         expect(
-            typeWithPersonalDictionary(U"vismol", pdForce({U"vismol"}), true).client.committedText(),
+            typeWithPersonalDictionary(U"vismol", pdForce({U"vismol"}), true, true).client.committedText(),
             U"퍄느ㅐㅣ", U"PD force: passive 경계는 화면 그대로(force 무관)");
         expect(
             typeWithPersonalDictionary(U"Vismol", pdForce({U"vismol"})).client.committedText(),
@@ -1368,44 +1437,44 @@ void runComposerMainBody() {
         // (c) 최근 되돌린 변환 — RecentReverts 순수 함수
         {
             auto r = RecentReverts();
-            expect(r.entries.count, 0, U"RR: 처음은 비어 있음");
+            expect(r.entries().size(), 0, U"RR: 처음은 비어 있음");
             r = r.recording(U"메ㅔㅣㄷ", U"apple");
-            expect(r.entries.count, 1, U"RR: 1개 추가");
+            expect(r.entries().size(), 1, U"RR: 1개 추가");
             r = r.recording(U"퍄느ㅐ", U"vismo");
-            expect(OPTF(r.entries.first, english, U""), U"vismo", U"RR: 최신이 앞");
-            expect(OPTF(r.entries.last, english, U""), U"apple", U"RR: 오래된 것이 뒤");
+            expect(OPTF(firstOf(r.entries()), english, U""), U"vismo", U"RR: 최신이 앞");
+            expect(OPTF(lastOf(r.entries()), english, U""), U"apple", U"RR: 오래된 것이 뒤");
             r = r.recording(U"메ㅔㅣㄷ", U"apple");
-            expect(r.entries.count, 2, U"RR: 같은 쌍은 중복 안 됨");
-            expect(OPTF(r.entries.first, english, U""), U"apple", U"RR: 같은 쌍은 최신으로 올라옴");
+            expect(r.entries().size(), 2, U"RR: 같은 쌍은 중복 안 됨");
+            expect(OPTF(firstOf(r.entries()), english, U""), U"apple", U"RR: 같은 쌍은 최신으로 올라옴");
             // 같은 영어라도 한글 표기가 다르면 다른 쌍(Apple/apple 등)
             r = r.recording(U"메ㅔㅣㄷ", U"Apple");
-            expect(r.entries.count, 3, U"RR: (한글, 영어) 쌍 단위로 중복 판정");
+            expect(r.entries().size(), 3, U"RR: (한글, 영어) 쌍 단위로 중복 판정");
             // "금지" 뒤 제거 — 대소문자 무시로 그 영어 항목 전부
             auto removed = r.removing(U"apple");
-            expect(removed.entries.count, 1, U"RR.removing: apple/Apple 둘 다 제거");
-            expect(OPTF(removed.entries.first, english, U""), U"vismo", U"RR.removing: 나머지는 유지");
-            expect(r.removing(U"nothere").entries.count, 3, U"RR.removing: 없는 단어는 그대로");
+            expect(removed.entries().size(), 1, U"RR.removing: apple/Apple 둘 다 제거");
+            expect(OPTF(firstOf(removed.entries()), english, U""), U"vismo", U"RR.removing: 나머지는 유지");
+            expect(r.removing(U"nothere").entries().size(), 3, U"RR.removing: 없는 단어는 그대로");
             // 상한 50 — 60개 넣으면 최신 50개만
             auto many = RecentReverts();
             for (int i = 0; i < 60; ++i) { many = many.recording((Str(U"h") + toS(i)), (Str(U"w") + toS(i))); }
-            expect(many.entries.count, RecentReverts::maxCount, U"RR: 상한 50");
-            expect(OPTF(many.entries.first, english, U""), U"w59", U"RR: 상한 넘으면 최신 유지");
-            expect(OPTF(many.entries.last, english, U""), U"w10", U"RR: 가장 오래된 10개가 잘림");
+            expect(many.entries().size(), RecentReverts::maxCount, U"RR: 상한 50");
+            expect(OPTF(firstOf(many.entries()), english, U""), U"w59", U"RR: 상한 넘으면 최신 유지");
+            expect(OPTF(lastOf(many.entries()), english, U""), U"w10", U"RR: 가장 오래된 10개가 잘림");
             // plist 왕복
-            auto plist = r.plist;
-            expect(plist.count, 3, U"RR.plist: 항목 수");
-            expect(plist.first?{U"hangul"} ?? U"", U"메ㅔㅣㄷ", U"RR.plist: hangul 키");
-            expect(plist.first?{U"english"} ?? U"", U"Apple", U"RR.plist: english 키");
-            expect(RecentReverts(plist) == r, true, U"RR.plist: 왕복 동일");
-            expect(RecentReverts(std::nullopt).entries.count, 0, U"RR(plist:nil): 빈 목록");
-            expect(RecentReverts(U"garbage").entries.count, 0, U"RR(plist:이상한 값): 빈 목록");
+            auto plist = r.plist();
+            expect(plist.a.size(), 3, U"RR.plist: 항목 수");
+            expect([&] { auto f = firstOf(plist.a); auto v = f ? (*f)[U"hangul"] : nullptr; return v && v->asString() ? *v->asString() : Str(U""); }(), U"메ㅔㅣㄷ", U"RR.plist: hangul 키");
+            expect([&] { auto f = firstOf(plist.a); auto v = f ? (*f)[U"english"] : nullptr; return v && v->asString() ? *v->asString() : Str(U""); }(), U"Apple", U"RR.plist: english 키");
+            expect(RecentReverts::fromPlist(plist) == r, true, U"RR.plist: 왕복 동일");
+            expect(RecentReverts::fromPlist(std::nullopt).entries().size(), 0, U"RR(plist:nil): 빈 목록");
+            expect(RecentReverts::fromPlist(AnyValue(U"garbage")).entries().size(), 0, U"RR(plist:이상한 값): 빈 목록");
             expect(
-                RecentReverts({{U"hangul": U"메"}, {U"english": U"x"}, {U"hangul": U"", U"english": U"y"}, {U"hangul": U"뭉", U"english": U"and"}}).entries.count,
+                RecentReverts::fromPlist(AnyValue(std::vector<AnyValue>{AnyValue(std::map<Str, AnyValue>{{U"hangul", U"메"}}), AnyValue(std::map<Str, AnyValue>{{U"english", U"x"}}), AnyValue(std::map<Str, AnyValue>{{U"hangul", U""}, {U"english", U"y"}}), AnyValue(std::map<Str, AnyValue>{{U"hangul", U"뭉"}, {U"english", U"and"}})})).entries().size(),
                 1, U"RR(plist): 키 빠짐·빈 값 항목은 버림");
             expect(
-                RecentReverts({{U"hangul": U"뭉", U"english": U"and"}, {U"hangul": U"뭉", U"english": U"and"}}).entries.count,
+                RecentReverts::fromPlist(AnyValue(std::vector<AnyValue>{AnyValue(std::map<Str, AnyValue>{{U"hangul", U"뭉"}, {U"english", U"and"}}), AnyValue(std::map<Str, AnyValue>{{U"hangul", U"뭉"}, {U"english", U"and"}})})).entries().size(),
                 1, U"RR(plist): 저장본의 중복도 걸러냄");
-            expect(RecentReverts(many.entries + many.entries).entries.count, RecentReverts::maxCount, U"RR(entries): 생성자도 상한 적용");
+            expect([&] { auto e = many.entries(); e.insert(e.end(), many.entries().begin(), many.entries().end()); return RecentReverts(e).entries().size(); }(), RecentReverts::maxCount, U"RR(entries): 생성자도 상한 적용");
         }
 
         // (d) 단어 제안 창구 — WordSuggestion URL 생성 (#55, 2026-09-21)
@@ -1413,46 +1482,48 @@ void runComposerMainBody() {
         // ② 인코딩. ②가 핵심인데, URLQueryItem에 맡기면 `+ / ; : @ '`가 날것으로 남고
         // GitHub(Rails)은 쿼리의 `+`를 공백으로 읽는다(2026-09-21 실측) → 직접 %XX.
         {
-            expect(WordSuggestion::Kind.add.displayName, U"변환 추가 제안", U"WS: add 표시 이름");
-            expect(WordSuggestion::Kind.block.displayName, U"변환 금지 제안", U"WS: block 표시 이름");
-            expect(WordSuggestion::Kind.allCases.count, 3, U"WS: 단어 추가·금지와 분야 제안");
-            for (auto&& url : std::vector<Str>{WordSuggestion::issueURL(U"영상 후반 작업", U"", .field), WordSuggestion::emailURL(U"영상 후반 작업", U"", .field)}) {
-                expect(url != std::nullopt, true, U"분야 제안: 영어 결과 없이도 작성 가능");
-                auto body = url.flatMap { URLComponents($0, false); }?
-                    .queryItems?.first { $0.name == U"body"; }?.opt(value, U"");
-                expect(body.contains(U"산업군·분야") && body.contains(U"영상 후반 작업"), true,
+            expect(WordSuggestion::displayName(WordSuggestion::Kind::add), U"변환 추가 제안", U"WS: add 표시 이름");
+            expect(WordSuggestion::displayName(WordSuggestion::Kind::block), U"변환 금지 제안", U"WS: block 표시 이름");
+            expect(WordSuggestion::allKinds().size(), 3, U"WS: 단어 추가·금지와 분야 제안");
+            for (auto&& url : std::vector<std::optional<URL>>{WordSuggestion::issueURL(U"영상 후반 작업", U"", WordSuggestion::Kind::field),
+                        WordSuggestion::emailURL(U"영상 후반 작업", U"", WordSuggestion::Kind::field)}) {
+                expect(url.has_value(), true, U"분야 제안: 영어 결과 없이도 작성 가능");
+                auto body = url ? opt(queryValue(urlComponents(*url), U"body"), U"") : Str(U"");
+                expect(contains(body, U"산업군·분야") && contains(body, U"영상 후반 작업"), true,
                        U"분야 제안: 양쪽 작성창에 분야와 내용 보존");
             }
-            expect(!(WordSuggestion::issueURL(U" ", U"", .field)).has_value(),
+            expect(!WordSuggestion::issueURL(U" ", U"", WordSuggestion::Kind::field).has_value(),
                    true, U"빈 분야 제안은 작성 불가");
 
             // 제목
             expect(
-                WordSuggestion::issueTitle(U"메ㅔㅣㄷ", U"apple", .add),
+                WordSuggestion::issueTitle(U"메ㅔㅣㄷ", U"apple", WordSuggestion::Kind::add),
                 U"[단어 제안] 메ㅔㅣㄷ → apple", U"WS: 추가 제안 제목");
             expect(
-                WordSuggestion::issueTitle(U"뭉", U"and", .block),
+                WordSuggestion::issueTitle(U"뭉", U"and", WordSuggestion::Kind::block),
                 U"[단어 제안] 뭉 → and (변환 금지)", U"WS: 금지 제안 제목");
 
             // 빈 입력 → nil (설정 화면의 버튼 비활성화가 이 판정을 그대로 쓴다)
-            expect(!(WordSuggestion::issueURL(U"", U"apple", .add)).has_value(), true, U"WS: 친 글자 비면 nil");
-            expect(!(WordSuggestion::issueURL(U"메ㅔㅣㄷ", U"", .add)).has_value(), true, U"WS: 기대 결과 비면 nil");
-            expect(!(WordSuggestion::issueURL(U" \n ", U"apple", .add)).has_value(), true, U"WS: 공백·줄바꿈만이면 nil");
-            expect(WordSuggestion::issueURL(U"메ㅔㅣㄷ", U"apple", .add) != std::nullopt, true, U"WS: 정상 입력은 URL");
-            if auto email = WordSuggestion::emailURL(U"ㅊ+ㅊ", U"c+c", .block,
-                                                   note: U"a&b#c", U"2026.10.15_hotfix1", U"27.0") {
-                auto components = URLComponents(email, false)!;
+            expect(!WordSuggestion::issueURL(U"", U"apple", WordSuggestion::Kind::add).has_value(), true, U"WS: 친 글자 비면 nil");
+            expect(!WordSuggestion::issueURL(U"메ㅔㅣㄷ", U"", WordSuggestion::Kind::add).has_value(), true, U"WS: 기대 결과 비면 nil");
+            expect(!WordSuggestion::issueURL(U" \n ", U"apple", WordSuggestion::Kind::add).has_value(), true, U"WS: 공백·줄바꿈만이면 nil");
+            expect(WordSuggestion::issueURL(U"메ㅔㅣㄷ", U"apple", WordSuggestion::Kind::add).has_value(), true, U"WS: 정상 입력은 URL");
+            if (auto email = WordSuggestion::emailURL(U"ㅊ+ㅊ", U"c+c", WordSuggestion::Kind::block,
+                                                     U"a&b#c", U"2026.10.15_hotfix1", U"27.0")) {
+                auto components = *urlComponents(*email);
                 expect(opt(components.scheme, U""), U"mailto", U"이메일 제안: 작성창만 열기");
                 expect(components.path, U"lifeismotive@gmail.com", U"이메일 제안: 승인된 수신자 고정");
-                auto query = components.queryItems ?? {}
-                expect(Set(query.map(\.name)) == Set({U"subject", U"body"}), true, U"이메일 제안: 수신자/헤더 주입 없음");
-                expect(query.first { $0.name == U"subject"; }?.opt(value, U""), U"[단어 제안] ㅊ+ㅊ → c+c (변환 금지)", U"이메일 제목 인코딩");
-                expect(query.first { $0.name == U"body"; }?.value?.contains(U"a&b#c") == true, true, U"이메일 본문 특수 문자 보존");
+                auto query = components.queryItems ? *components.queryItems : std::vector<TestQueryItem>{};
+                std::set<Str> names; for (auto& q : query) names.insert(q.name);
+                expect(names == std::set<Str>{U"subject", U"body"}, true, U"이메일 제안: 수신자/헤더 주입 없음");
+                expect(opt(queryValue(components, U"subject"), U""), U"[단어 제안] ㅊ+ㅊ → c+c (변환 금지)", U"이메일 제목 인코딩");
+                auto emailBody = queryValue(components, U"body");
+                expect(emailBody.has_value() && contains(*emailBody, U"a&b#c"), true, U"이메일 본문 특수 문자 보존");
             } else { expect(false, true, U"이메일 제안 생성"); }
-            expect(!(WordSuggestion::emailURL(U"", U"apple", .add)).has_value(), true, U"이메일 제안: 빈 필수 값 거부");
-            auto longEmail = WordSuggestion::emailURL(U"메ㅔㅣㄷ", U"apple", .add,
-                                                    note: repeating(U"긴 한글 메모 &+\n", 1000));
-            expect(longEmail != std::nullopt && longEmail!.absoluteString.count <= WordSuggestion::maxURLLength, true, U"이메일 제안: URL 길이 상한");
+            expect(!WordSuggestion::emailURL(U"", U"apple", WordSuggestion::Kind::add).has_value(), true, U"이메일 제안: 빈 필수 값 거부");
+            auto longEmail = WordSuggestion::emailURL(U"메ㅔㅣㄷ", U"apple", WordSuggestion::Kind::add,
+                                                      repeating(U"긴 한글 메모 &+\n", 1000));
+            expect(longEmail.has_value() && (long long)longEmail->absoluteString.size() <= WordSuggestion::maxURLLength, true, U"이메일 제안: URL 길이 상한");
 
             // 인코딩 — 비예약 문자만 남기고 전부 UTF-8 바이트별 %XX
             expect(WordSuggestion::percentEncoded(U"a+b"), U"a%2Bb", U"WS 인코딩: + (GitHub이 공백으로 읽는 문자)");
@@ -1467,92 +1538,93 @@ void runComposerMainBody() {
             expect(WordSuggestion::percentEncoded(U""), U"", U"WS 인코딩: 빈 문자열");
 
             // URL 구조 + 왕복(%XX를 풀면 원래 문자열)
-            if auto url = WordSuggestion::issueURL(
-                typed: U"메ㅔㅣㄷ", U"apple", .add,
-                note: U"회사에서 자주 씁니다", U"2026.08", U"27.0") {
-                expect(opt(url.scheme, U""), U"https", U"WS URL: https");
-                expect(opt(url.host, U""), U"github.com", U"WS URL: 호스트");
-                expect(url.absoluteString.hasPrefix(WordSuggestion::newIssueURL + U"?"), true, U"WS URL: 이슈 작성 경로 + 쿼리");
-                auto items = URLComponents(url, false)?.queryItems ?? {}
-                expect(items.count, 3, U"WS URL: 쿼리 3개(title·body·labels)");
-                func value(_ name: String) -> String { items.first { $0.name == name; }?.opt(value, U"") }
-                expect(value(U"labels"), WordSuggestion::label, U"WS URL: labels=enhancement");
+            if (auto url = WordSuggestion::issueURL(
+                    U"메ㅔㅣㄷ", U"apple", WordSuggestion::Kind::add,
+                    U"회사에서 자주 씁니다", U"2026.08", U"27.0")) {
+                expect(opt(url->scheme(), U""), U"https", U"WS URL: https");
+                expect(opt(url->host(), U""), U"github.com", U"WS URL: 호스트");
+                expect(hasPrefix(url->absoluteString, WordSuggestion::newIssueURL() + U"?"), true, U"WS URL: 이슈 작성 경로 + 쿼리");
+                auto comps = urlComponents(*url);
+                auto items = comps && comps->queryItems ? *comps->queryItems : std::vector<TestQueryItem>{};
+                expect(items.size(), 3, U"WS URL: 쿼리 3개(title·body·labels)");
+                auto value = [&](const Str& name) -> Str { for (auto& q : items) if (q.name == name) return opt(q.value, U""); return U""; };
+                expect(value(U"labels"), WordSuggestion::label(), U"WS URL: labels=enhancement");
                 expect(value(U"title"), U"[단어 제안] 메ㅔㅣㄷ → apple", U"WS URL: title 왕복");
                 auto body = value(U"body");
-                expect(body.contains(U"- **친 글자 (한글 모드에서 보인 표기):** 메ㅔㅣㄷ"), true, U"WS 본문: 친 글자");
-                expect(body.contains(U"- **기대한 결과:** apple"), true, U"WS 본문: 기대 결과");
-                expect(body.contains(U"회사에서 자주 씁니다"), true, U"WS 본문: 메모");
-                expect(body.contains(U"- 하늘키보드: 2026.08"), true, U"WS 본문: 앱 버전");
-                expect(body.contains(U"- macOS: 27.0"), true, U"WS 본문: macOS 버전");
-                expect(body.contains(U"개인 사전"), true, U"WS 본문: 개인 사전으로 먼저 해결했는지 확인 문구");
-                expect(body.contains(U"\n"), true, U"WS 본문: 줄바꿈이 살아서 마크다운이 된다");
+                expect(contains(body, U"- **친 글자 (한글 모드에서 보인 표기):** 메ㅔㅣㄷ"), true, U"WS 본문: 친 글자");
+                expect(contains(body, U"- **기대한 결과:** apple"), true, U"WS 본문: 기대 결과");
+                expect(contains(body, U"회사에서 자주 씁니다"), true, U"WS 본문: 메모");
+                expect(contains(body, U"- 하늘키보드: 2026.08"), true, U"WS 본문: 앱 버전");
+                expect(contains(body, U"- macOS: 27.0"), true, U"WS 본문: macOS 버전");
+                expect(contains(body, U"개인 사전"), true, U"WS 본문: 개인 사전으로 먼저 해결했는지 확인 문구");
+                expect(contains(body, U"\n"), true, U"WS 본문: 줄바꿈이 살아서 마크다운이 된다");
             } else {
-                failures += 1;
-                print(U"FAIL WS URL: 정상 입력인데 nil");
+                failures() += 1;
+                std::printf("%s\n", U8(U"FAIL WS URL: 정상 입력인데 nil").c_str());
             }
 
             // `+`·`&`·`#`가 든 입력 — 날것으로 새면 GitHub에서 내용이 바뀐다
-            if (auto url = WordSuggestion::issueURL(U"ㅊ+ㅊ", U"c+c", .add, U"a&b#c")) {
-                auto raw = url.absoluteString;
-                expect(raw.contains(U"+"), false, U"WS URL: raw `+`가 한 글자도 남지 않는다");
-                expect(raw.contains(U"%2B"), true, U"WS URL: +는 %2B로 들어간다");
-                auto items = URLComponents(url, false)?.queryItems ?? {}
-                expect(items.first { $0.name == U"title"; }?.opt(value, U""), U"[단어 제안] ㅊ+ㅊ → c+c", U"WS URL: +가 든 제목 왕복");
-                expect((items.first { $0.name == U"body"; }?.opt(value, U"")).contains(U"a&b#c"), true, U"WS URL: &·#이 든 메모 왕복");
+            if (auto url = WordSuggestion::issueURL(U"ㅊ+ㅊ", U"c+c", WordSuggestion::Kind::add, U"a&b#c")) {
+                auto raw = url->absoluteString;
+                expect(contains(raw, U"+"), false, U"WS URL: raw `+`가 한 글자도 남지 않는다");
+                expect(contains(raw, U"%2B"), true, U"WS URL: +는 %2B로 들어간다");
+                auto comps = urlComponents(*url);
+                expect(comps ? opt(queryValue(*comps, U"title"), U"") : Str(U""), U"[단어 제안] ㅊ+ㅊ → c+c", U"WS URL: +가 든 제목 왕복");
+                expect(contains(comps ? opt(queryValue(*comps, U"body"), U"") : Str(U""), U"a&b#c"), true, U"WS URL: &·#이 든 메모 왕복");
             } else {
-                failures += 1;
-                print(U"FAIL WS URL(+&#): nil");
+                failures() += 1;
+                std::printf("%s\n", U8(U"FAIL WS URL(+&#): nil").c_str());
             }
 
             // 길이 상한 — 넘치면 메모부터 잘라 8000자 이하로 맞춘다
             auto hugeNote = repeating(U"한글메모 ", 4000);
-            if auto url = WordSuggestion::issueURL(
-                typed: U"메ㅔㅣㄷ", U"apple", .add, hugeNote,
-                appVersion: U"2026.08", U"27.0") {
-                expect(url.absoluteString.count <= WordSuggestion::maxURLLength, true, U"WS 길이: 상한 이내");
-                expect(url.absoluteString.count > WordSuggestion::maxURLLength - 200, true, U"WS 길이: 상한 가까이까지는 남긴다");
-                auto body = URLComponents(url, false)?
-                    .queryItems?.first { $0.name == U"body"; }?.opt(value, U"");
-                expect(body.contains(WordSuggestion::truncationMarker), true, U"WS 길이: 잘림 표시가 붙는다");
-                expect(body.contains(U"- **기대한 결과:** apple"), true, U"WS 길이: 잘라도 본문 뼈대는 남는다");
+            if (auto url = WordSuggestion::issueURL(
+                    U"메ㅔㅣㄷ", U"apple", WordSuggestion::Kind::add, hugeNote,
+                    U"2026.08", U"27.0")) {
+                expect((long long)url->absoluteString.size() <= WordSuggestion::maxURLLength, true, U"WS 길이: 상한 이내");
+                expect((long long)url->absoluteString.size() > WordSuggestion::maxURLLength - 200, true, U"WS 길이: 상한 가까이까지는 남긴다");
+                auto comps = urlComponents(*url);
+                auto body = comps ? opt(queryValue(*comps, U"body"), U"") : Str(U"");
+                expect(contains(body, WordSuggestion::truncationMarker()), true, U"WS 길이: 잘림 표시가 붙는다");
+                expect(contains(body, U"- **기대한 결과:** apple"), true, U"WS 길이: 잘라도 본문 뼈대는 남는다");
             } else {
-                failures += 1;
-                print(U"FAIL WS 길이: 긴 메모에서 nil");
+                failures() += 1;
+                std::printf("%s\n", U8(U"FAIL WS 길이: 긴 메모에서 nil").c_str());
             }
 
             // 최악 입력(두 필드 상한 + 메모 없음)도 상한 이내 — 위 이분 탐색이 nil로 끝나지 않는 근거
             auto longField = repeating(U"쨝", 400);
-            if auto url = WordSuggestion::issueURL(
-                typed: longField, longField, .block, U"",
-                appVersion: U"2026.08 (build 999)", U"27.0 (26A428)") {
-                expect(url.absoluteString.count <= WordSuggestion::maxURLLength, true, U"WS 길이: 최악 입력도 상한 이내");
-                auto title = URLComponents(url, false)?
-                    .queryItems?.first { $0.name == U"title"; }?.opt(value, U"");
-                expect(title.count <= 120, true, U"WS 제목: GitHub 제목 상한(256) 한참 아래");
+            if (auto url = WordSuggestion::issueURL(
+                    longField, longField, WordSuggestion::Kind::block, U"",
+                    U"2026.08 (build 999)", U"27.0 (26A428)")) {
+                expect((long long)url->absoluteString.size() <= WordSuggestion::maxURLLength, true, U"WS 길이: 최악 입력도 상한 이내");
+                auto comps = urlComponents(*url);
+                auto title = comps ? opt(queryValue(*comps, U"title"), U"") : Str(U"");
+                expect(title.size() <= 120, true, U"WS 제목: GitHub 제목 상한(256) 한참 아래");
             } else {
-                failures += 1;
-                print(U"FAIL WS 길이: 최악 입력에서 nil");
+                failures() += 1;
+                std::printf("%s\n", U8(U"FAIL WS 길이: 최악 입력에서 nil").c_str());
             }
 
             // 값 정리
             expect(opt(WordSuggestion::singleLine(U"  메ㅔㅣㄷ  "), U""), U"메ㅔㅣㄷ", U"WS 정리: 앞뒤 공백 제거");
             expect(opt(WordSuggestion::singleLine(U"a\nb"), U""), U"a b", U"WS 정리: 줄바꿈 → 공백");
-            expect(!(WordSuggestion::singleLine(U"")).has_value(), true, U"WS 정리: 빈 값은 nil");
+            expect(!WordSuggestion::singleLine(U"").has_value(), true, U"WS 정리: 빈 값은 nil");
             expect(
-                (opt(WordSuggestion::singleLine(repeating(U"가", 200)), U"")).count,
+                opt(WordSuggestion::singleLine(repeating(U"가", 200)), U"").size(),
                 WordSuggestion::maxFieldLength + 1, U"WS 정리: 120자로 자르고 … 한 글자");
             expect(
-                WordSuggestion::issueTitle(repeating(U"가", 100), U"x", .add)
-                    .contains(repeating(U"가", WordSuggestion::maxTitleFieldLength) + U"…"),
+                contains(WordSuggestion::issueTitle(repeating(U"가", 100), U"x", WordSuggestion::Kind::add),
+                         repeating(U"가", WordSuggestion::maxTitleFieldLength) + U"…"),
                 true, U"WS 제목: 값은 40자까지만");
 
             // 버전·메모를 모를 때 / 금지 제안의 라벨
             auto unknown = WordSuggestion::issueBody(
-                typed: U"뭉", U"and", .block, U"", U"", U"");
-            expect(unknown.contains(U"- 하늘키보드: (알 수 없음)"), true, U"WS 본문: 앱 버전 미상");
-            expect(unknown.contains(U"- macOS: (알 수 없음)"), true, U"WS 본문: macOS 버전 미상");
-            expect(unknown.contains(U"### 메모\n(없음)"), true, U"WS 본문: 메모 없음");
-            expect(unknown.contains(U"- **바꾼 결과 (원치 않음):** and"), true, U"WS 본문: 금지 제안은 두 번째 값의 라벨이 다르다");
+                U"뭉", U"and", WordSuggestion::Kind::block, U"", U"", U"");
+            expect(contains(unknown, U"- 하늘키보드: (알 수 없음)"), true, U"WS 본문: 앱 버전 미상");
+            expect(contains(unknown, U"- macOS: (알 수 없음)"), true, U"WS 본문: macOS 버전 미상");
+            expect(contains(unknown, U"### 메모\n(없음)"), true, U"WS 본문: 메모 없음");
+            expect(contains(unknown, U"- **바꾼 결과 (원치 않음):** and"), true, U"WS 본문: 금지 제안은 두 번째 값의 라벨이 다르다");
         }
 
         // MARK: 되돌리기 키를 모든 단어로 — 수동 한↔영 토글 (#15, 2026-09-21)
@@ -1599,34 +1671,34 @@ void runComposerMainBody() {
             expect(!(ManualToggle::manualToggle(U"재work")).has_value(), true, U"manualToggle: 한글+영어 혼합 → nil");
             expect(!(ManualToggle::manualToggle(U"123")).has_value(), true, U"manualToggle: 숫자뿐 → 바꿀 게 없어 nil");
             expect(!(ManualToggle::manualToggle(U"漢")).has_value(), true, U"manualToggle: 한자 → nil");
-            expect(ManualToggle::classify(U"재가") == .hangul, true, U"classify: 재가 = hangul");
-            expect(ManualToggle::classify(U"work") == .english, true, U"classify: work = english");
-            expect(ManualToggle::classify(U"ㅡ5") == .hangul, true, U"classify: ㅡ5 = hangul(숫자는 통과 문자)");
-            expect(ManualToggle::classify(U"재work") == .unsupported, true, U"classify: 혼합 = unsupported");
+            expect(ManualToggle::classify(U"재가") == ManualToggle::Kind::hangul, true, U"classify: 재가 = hangul");
+            expect(ManualToggle::classify(U"work") == ManualToggle::Kind::english, true, U"classify: work = english");
+            expect(ManualToggle::classify(U"ㅡ5") == ManualToggle::Kind::hangul, true, U"classify: ㅡ5 = hangul(숫자는 통과 문자)");
+            expect(ManualToggle::classify(U"재work") == ManualToggle::Kind::unsupported, true, U"classify: 혼합 = unsupported");
 
             // (e) 표가 빠뜨린 자모가 없는지 — 손으로 적은 표가 아니라 기존 표에서 만들지만,
             //     그래도 전수로 확인한다(자모가 늘면 여기서 걸린다).
             auto jamoOK = true;
-            for (auto&& consonant : Consonant.allCases where !(ManualToggle::hangulToKeys(String(consonant.compatibility))).has_value()) {
+            for (auto&& consonant : allConsonants()) { if (ManualToggle::hangulToKeys(Str(1, compatibility(consonant))).has_value()) continue;
                 jamoOK = false;
             }
-            for (auto&& vowel : Vowel.allCases where !(ManualToggle::hangulToKeys(String(vowel.compatibility))).has_value()) {
+            for (auto&& vowel : allVowels()) { if (ManualToggle::hangulToKeys(Str(1, compatibility(vowel))).has_value()) continue;
                 jamoOK = false;
             }
             expect(jamoOK, true, U"ManualToggle: 낱자모 19+21개 전부 키로 역매핑됨");
             auto compoundOK = true;
-            /*FOR?*/for ((character, first, second) in ManualToggle::compoundFinalCompatibilityPairs) {
-                if (CompoundFinal.!(index(first && second: second)).has_value()) { compoundOK = false; }
+            for (auto&& [character, first, second] : ManualToggle::compoundFinalCompatibilityPairs()) {
+                if (!CompoundFinal::index(first, second).has_value()) { compoundOK = false; }
                 if (!(ManualToggle::hangulToKeys(Str(1, character))).has_value()) { compoundOK = false; }
             }
             expect(compoundOK, true, U"ManualToggle: 겹자모 표기 표가 CompoundFinal과 짝이 맞음");
 
             // (f) 완성형 전수 왕복 — 분해 → 키 → 재조합이 원문과 같아야 한다(11,172자).
-            auto roundTripFailure = U"";
-            for (auto&& code : 0xAC00...0xD7A3) {
-                auto syllable = String(UnicodeScalar(code)!);
-                guard auto keys = ManualToggle::hangulToKeys(syllable),
-                      ManualToggle::keysToHangul(keys) == syllable else {
+            Str roundTripFailure = U"";
+            for (Char code = 0xAC00; code <= 0xD7A3; ++code) {
+                auto syllable = Str(1, code);
+                auto keys = ManualToggle::hangulToKeys(syllable);
+                if (!(keys && ManualToggle::keysToHangul(*keys) == syllable)) {
                     roundTripFailure = syllable;
                     break;
                 }
@@ -1658,10 +1730,10 @@ void runComposerMainBody() {
             // (h) 수동 토글로 바꾼 뒤 **한 번 더 누르면 되돌아온다** — 컨트롤러가 세우는
             //     lastConversion을 기존 되돌리기 경로가 그대로 매칭해야 한다.
             expect(OPTF(KoreanComposer::resolveToggle(U"work ", U"work", U"재가",
-                                                atDocStart: true), text, U""),
+                                                true), text, U""),
                    U"재가", U"재토글: 수동 변환 후 work → 재가");
             expect(OPTF(KoreanComposer::resolveToggle(U"m5", U"m5", U"ㅡ5",
-                                                atDocStart: true), text, U""),
+                                                true), text, U""),
                    U"ㅡ5", U"재토글: m5 전체 → ㅡ5");
 
             // (i) 조합 중(marked text)에는 수동 토글을 하지 않는다 — 문서에 아직 없기 때문.
@@ -1679,9 +1751,9 @@ void runComposerMainBody() {
             //     옛 값을 무시하는지는 InputControllerSessionTests의 `pair_mismatch_legacy_off`가 본다.
 
             // (k) 값싼 사전 필터 — 맨 스페이스는 defaults를 읽지 않는다.
-            auto plain = RevertKey::Modifiers({}).rawValue;
-            auto shiftOnly = RevertKey::Modifiers.shift.rawValue;
-            auto capsOnly = RevertKey::Modifiers.capsLock.rawValue;
+            auto plain = RevertKey::Modifiers().rawValue;
+            auto shiftOnly = RevertKey::Modifiers::shift().rawValue;
+            auto capsOnly = RevertKey::Modifiers::capsLock().rawValue;
             expect(RevertKey::couldMatch(49, plain), false,
                    U"couldMatch: 맨 스페이스는 통과 못 함(defaults 안 읽음)");
             expect(RevertKey::couldMatch(49, capsOnly), false,
@@ -1691,8 +1763,7 @@ void runComposerMainBody() {
             expect(RevertKey::couldMatch(0, shiftOnly), false,
                    U"couldMatch: Space가 아니면 false");
             auto everyCandidatePasses = true;
-            for (auto&& candidate : RevertKey::allCases
-            where !RevertKey::couldMatch(49, candidate.requiredModifiers.rawValue)) {
+            for (auto&& candidate : RevertKey::allCases()) { if (RevertKey::couldMatch(49, candidate.requiredModifiers().rawValue)) continue;
                 everyCandidatePasses = false;
             }
             expect(everyCandidatePasses, true, U"couldMatch: 후보 4종은 전부 사전 필터를 통과한다");
@@ -1702,19 +1773,19 @@ void runComposerMainBody() {
         // 앱을 갈아끼우는 기능이라, 애매하면 "업데이트 없음 / 설치 금지"로 닫혀야 한다.
 
         // ── CalVer 파싱·비교 ──
-        func ver(_ s: String) -> CalVer? { CalVer(s); }
+        auto ver = [](const Str& s) { return CalVer::parse(s); };
         expect(ver(U"2026.07") != std::nullopt, true, U"CalVer: 2026.07 파싱");
         expect(ver(U"2026.08.1") != std::nullopt, true, U"CalVer: 3칸 파싱");
-        expect(ver(U"2026.07")! < ver(U"2026.08")!, true, U"CalVer: 2026.07 < 2026.08");
-        expect(ver(U"2026.08")! < ver(U"2026.08.1")!, true, U"CalVer: 2026.08 < 2026.08.1");
-        expect(ver(U"2026.08.1")! < ver(U"2026.09")!, true, U"CalVer: 2026.08.1 < 2026.09");
-        expect(ver(U"2026.09")! < ver(U"2027.01")!, true, U"CalVer: 연도 우선");
-        expect(ver(U"2026.02.10")! > ver(U"2026.02.09")!, true, U"CalVer: 세 번째 칸도 정수(10 > 9)");
-        expect(ver(U"2026.10")! > ver(U"2026.9")!, true, U"CalVer: 두 번째 칸 정수(10 > 9, 소수점 아님)");
+        expect((*ver(U"2026.07")) < (*ver(U"2026.08")), true, U"CalVer: 2026.07 < 2026.08");
+        expect((*ver(U"2026.08")) < (*ver(U"2026.08.1")), true, U"CalVer: 2026.08 < 2026.08.1");
+        expect((*ver(U"2026.08.1")) < (*ver(U"2026.09")), true, U"CalVer: 2026.08.1 < 2026.09");
+        expect((*ver(U"2026.09")) < (*ver(U"2027.01")), true, U"CalVer: 연도 우선");
+        expect((*ver(U"2026.02.10")) > (*ver(U"2026.02.09")), true, U"CalVer: 세 번째 칸도 정수(10 > 9)");
+        expect((*ver(U"2026.10")) > (*ver(U"2026.9")), true, U"CalVer: 두 번째 칸 정수(10 > 9, 소수점 아님)");
         expect(ver(U"2026.08") == ver(U"2026.08"), true, U"CalVer: 같은 버전");
         expect(ver(U"2026.08") == ver(U"2026.08.0"), true, U"CalVer: 핫픽스 0은 없는 것과 같음");
-        expect(ver(U"2026.08")! < ver(U"2026.08")!, false, U"CalVer: 같은 버전은 더 새 것이 아님");
-        expect(OPTF(ver(U"2026.08"), description, U""), U"2026.08", U"CalVer: 표시는 원문");
+        expect((*ver(U"2026.08")) < (*ver(U"2026.08")), false, U"CalVer: 같은 버전은 더 새 것이 아님");
+        expect(OPTF(ver(U"2026.08"), description(), U""), U"2026.08", U"CalVer: 표시는 원문");
         expect(!(ver(U"v2026.08")).has_value(), true, U"CalVer: v 접두어 거부");
         expect(!(ver(U"2026")).has_value(), true, U"CalVer: 1칸 거부");
         expect(!(ver(U"2026.08.1.2")).has_value(), true, U"CalVer: 4칸 거부");
@@ -1726,87 +1797,73 @@ void runComposerMainBody() {
         expect(!(ver(U"２０２６.08")).has_value(), true, U"CalVer: 전각 숫자 거부");
 
         // 2026-10-09: 정식 배포 YYYY.MM.DD, 이전 순번형 설치본에서의 전환도 유지.
-        expect(OPTF(ver(U"2026.10.10"), description, U""), U"2026.10.10", U"날짜 버전: 원문 표시");
-        expect(ver(U"2026.07")! < ver(U"2026.10.10")!, true, U"날짜 버전: 공개 베타에서 상승");
-        expect(ver(U"2026.9")! < ver(U"2026.10.10")!, true, U"날짜 버전: 내부 후보에서 상승");
-        expect(ver(U"2026.10.09")! < ver(U"2026.10.10")!, true, U"날짜 버전: 일 비교");
-        expect(ver(U"2026.10.31")! < ver(U"2026.11.01")!, true, U"날짜 버전: 월 경계");
-        expect(ver(U"2026.12.31")! < ver(U"2027.01.01")!, true, U"날짜 버전: 연도 경계");
+        expect(OPTF(ver(U"2026.10.10"), description(), U""), U"2026.10.10", U"날짜 버전: 원문 표시");
+        expect((*ver(U"2026.07")) < (*ver(U"2026.10.10")), true, U"날짜 버전: 공개 베타에서 상승");
+        expect((*ver(U"2026.9")) < (*ver(U"2026.10.10")), true, U"날짜 버전: 내부 후보에서 상승");
+        expect((*ver(U"2026.10.09")) < (*ver(U"2026.10.10")), true, U"날짜 버전: 일 비교");
+        expect((*ver(U"2026.10.31")) < (*ver(U"2026.11.01")), true, U"날짜 버전: 월 경계");
+        expect((*ver(U"2026.12.31")) < (*ver(U"2027.01.01")), true, U"날짜 버전: 연도 경계");
         expect(!(ver(U"2026.07-beta")).has_value(), true, U"날짜 버전: 베타 태그는 정식 업데이트 대상 아님");
         expect(UpdateDecision::isVersionIncrease(U"2026.9", 62,
-                   newVersion: U"2026.10.10", 63), true, U"날짜 버전: 내부 후보에서 정식으로 교체 허용");
+                   U"2026.10.10", 63), true, U"날짜 버전: 내부 후보에서 정식으로 교체 허용");
         expect(UpdateDecision::isVersionIncrease(U"2026.10.10", 63,
-                   newVersion: U"2026.10.10", 64), false, U"날짜 버전: 같은 날 같은 번호 재게시로 업데이트되지 않음");
-        auto datedRelease = ReleaseInfo(U"2026.10.10", {ReleaseAsset(
-            name: U"HaneulKeyboard_2026.10.10.zip",
-            downloadURL: URL(U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.10.10/HaneulKeyboard_2026.10.10.zip")!,
-            size: 1_000)}, std::nullopt);
+                   U"2026.10.10", 64), false, U"날짜 버전: 같은 날 같은 번호 재게시로 업데이트되지 않음");
+        auto datedRelease = ReleaseInfo(U"2026.10.10", {ReleaseAsset{U"HaneulKeyboard_2026.10.10.zip", *URL::string(U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.10.10/HaneulKeyboard_2026.10.10.zip"), 1000}}, std::nullopt);
         expect(OPTF(UpdateDecision::availableUpdate(U"2026.9", datedRelease), tag, U""),
                U"2026.10.10", U"날짜 버전: 태그와 파일명이 일치하는 정식 업데이트 탐지");
 
         // 2026-10-10: 공개 이름의 핫픽스와 Apple 숫자 버전 항목을 연결한다.
         // 2026-11-04 (#131): 오너 결정으로 `_hotfix` 하나 → `_hotfix1`, `_hotfix2` … 번호. 번호는 숫자로 비교한다.
-        expect(ver(U"2026.10.15")! < ver(U"2026.10.15_hotfix1")!, true, U"핫픽스는 같은 날짜의 기본판보다 새 버전");
-        expect(ver(U"2026.10.15_hotfix1")! < ver(U"2026.10.15_hotfix2")!, true, U"핫픽스 번호가 크면 새 버전");
-        expect(ver(U"2026.10.15_hotfix9")! < ver(U"2026.10.15_hotfix10")!, true, U"핫픽스 번호는 글자가 아니라 숫자로 비교");
-        expect(ver(U"2026.10.15_hotfix12")! < ver(U"2026.10.16")!, true, U"다음 날짜는 전날 핫픽스보다 새 버전");
-        expect(ver(U"2026.10.15_hotfix2")! == ver(U"2026.10.15_hotfix2")!, true, U"같은 핫픽스는 같음");
-        expect(ver(U"2026.10.15_hotfix1")! == ver(U"2026.10.15")!, false, U"핫픽스와 기본판은 다름");
-        expect(OPTF(ver(U"2026.10.15_hotfix1"), description, U""), U"2026.10.15_hotfix1", U"핫픽스 표기 보존");
-        expect(OPTF(ver(U"2026.10.15_hotfix999"), isHotfix, false), true, U"핫픽스 999까지");
-        expect(ver(U"2026.10.15")?.isHotfix ?? true, false, U"기본판은 핫픽스 아님");
+        expect((*ver(U"2026.10.15")) < (*ver(U"2026.10.15_hotfix1")), true, U"핫픽스는 같은 날짜의 기본판보다 새 버전");
+        expect((*ver(U"2026.10.15_hotfix1")) < (*ver(U"2026.10.15_hotfix2")), true, U"핫픽스 번호가 크면 새 버전");
+        expect((*ver(U"2026.10.15_hotfix9")) < (*ver(U"2026.10.15_hotfix10")), true, U"핫픽스 번호는 글자가 아니라 숫자로 비교");
+        expect((*ver(U"2026.10.15_hotfix12")) < (*ver(U"2026.10.16")), true, U"다음 날짜는 전날 핫픽스보다 새 버전");
+        expect((*ver(U"2026.10.15_hotfix2")) == (*ver(U"2026.10.15_hotfix2")), true, U"같은 핫픽스는 같음");
+        expect((*ver(U"2026.10.15_hotfix1")) == (*ver(U"2026.10.15")), false, U"핫픽스와 기본판은 다름");
+        expect(OPTF(ver(U"2026.10.15_hotfix1"), description(), U""), U"2026.10.15_hotfix1", U"핫픽스 표기 보존");
+        expect(OPTF(ver(U"2026.10.15_hotfix999"), isHotfix(), false), true, U"핫픽스 999까지");
+        expect(OPTF(ver(U"2026.10.15"), isHotfix(), true), false, U"기본판은 핫픽스 아님");
         for (auto&& invalid : std::vector<Str>{U"2026.10.15_hotfix", U"2026.10_hotfix1", U"2026.10.15_hotfix0", U"2026.10.15_hotfix01", U"2026.10.15_hotfix1000", U"2026.10.15_hotfix-1", U"2026.10.15_hotfix1_hotfix1", U"2026.10.15_hotfix1 ", U"2026.10.15_hotfix١", U"2026.10.15_HOTFIX1", U"2026.10.15_hotfixa", U"2026.2.15_hotfix1", U"2026.13.15_hotfix1", U"2026.02.29_hotfix1", U"2026.04.31_hotfix1"}) {
             expect(!(ver(invalid)).has_value(), true, (Str(U"확정된 핫픽스 형식만 허용: ") + toS(invalid)));
         }
-        expect(opt(UpdateDecision::releaseVersion({U"CFBundleShortVersionString": U"2026.10.15", U"HaneulReleaseSuffix": U"_hotfix2"}), U""),
+        expect(opt(UpdateDecision::releaseVersion(AnyValue(std::map<Str, AnyValue>{{U"CFBundleShortVersionString", U"2026.10.15"}, {U"HaneulReleaseSuffix", U"_hotfix2"}})), U""),
                U"2026.10.15_hotfix2", U"서명된 번들 항목에서 공개 핫픽스 버전 읽기");
-        expect(opt(UpdateDecision::releaseVersion({U"CFBundleShortVersionString": U"2026.10.15", U"HaneulReleaseSuffix": U""}), U""),
+        expect(opt(UpdateDecision::releaseVersion(AnyValue(std::map<Str, AnyValue>{{U"CFBundleShortVersionString", U"2026.10.15"}, {U"HaneulReleaseSuffix", U""}})), U""),
                U"2026.10.15", U"빈 접미어는 기본판");
-        expect(opt(UpdateDecision::releaseVersion({U"CFBundleShortVersionString": U"2026.9"}), U""), U"2026.9", U"과거 번들 호환");
+        expect(opt(UpdateDecision::releaseVersion(AnyValue(std::map<Str, AnyValue>{{U"CFBundleShortVersionString", U"2026.9"}})), U""), U"2026.9", U"과거 번들 호환");
         for (auto&& badSuffix : std::vector<Str>{U"oops", U"_hotfix", U"_hotfix0", U"hotfix1", U"_hotfix1_hotfix1"}) {
-            expect(!(UpdateDecision::releaseVersion({U"CFBundleShortVersionString": U"2026.10.15", U"HaneulReleaseSuffix": badSuffix})).has_value(),
+            expect(!(UpdateDecision::releaseVersion(AnyValue(std::map<Str, AnyValue>{{U"CFBundleShortVersionString", U"2026.10.15"}, {U"HaneulReleaseSuffix", badSuffix}}))).has_value(),
                    true, (Str(U"미확인 번들 접미어 거부: ") + toS(badSuffix)));
         }
-        expect(!(UpdateDecision::releaseVersion({U"CFBundleShortVersionString": U"2026.10.15", U"HaneulReleaseSuffix": 1})).has_value(),
+        expect(!(UpdateDecision::releaseVersion(AnyValue(std::map<Str, AnyValue>{{U"CFBundleShortVersionString", U"2026.10.15"}, {U"HaneulReleaseSuffix", 1}}))).has_value(),
                true, U"잘못된 번들 항목 타입 거부");
-        expect(!(UpdateDecision::releaseVersion({U"CFBundleShortVersionString": U"2026.10_", U"HaneulReleaseSuffix": U"_hotfix1"})).has_value(),
+        expect(!(UpdateDecision::releaseVersion(AnyValue(std::map<Str, AnyValue>{{U"CFBundleShortVersionString", U"2026.10_"}, {U"HaneulReleaseSuffix", U"_hotfix1"}}))).has_value(),
                true, U"핫픽스는 날짜 3칸에만");
         expect(UpdateDecision::isVersionIncrease(U"2026.10.15", 69,
-                   newVersion: U"2026.10.15_hotfix1", 70), true, U"기본판에서 핫픽스 설치 허용");
+                   U"2026.10.15_hotfix1", 70), true, U"기본판에서 핫픽스 설치 허용");
         expect(UpdateDecision::isVersionIncrease(U"2026.10.15_hotfix1", 70,
-                   newVersion: U"2026.10.15_hotfix2", 71), true, U"핫픽스1에서 핫픽스2 설치 허용");
+                   U"2026.10.15_hotfix2", 71), true, U"핫픽스1에서 핫픽스2 설치 허용");
         expect(UpdateDecision::isVersionIncrease(U"2026.10.15_hotfix2", 71,
-                   newVersion: U"2026.10.15_hotfix1", 72), false, U"핫픽스 번호 역행 금지");
+                   U"2026.10.15_hotfix1", 72), false, U"핫픽스 번호 역행 금지");
         expect(UpdateDecision::isVersionIncrease(U"2026.10.15_hotfix1", 70,
-                   newVersion: U"2026.10.15", 71), false, U"핫픽스에서 기본판으로 역행 금지");
-        auto hotfixRelease = ReleaseInfo(U"2026.10.15_hotfix1", {ReleaseAsset(
-            name: U"HaneulKeyboard_2026.10.15_hotfix1.zip",
-            downloadURL: URL(U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.10.15_hotfix1/HaneulKeyboard_2026.10.15_hotfix1.zip")!,
-            size: 1_000)}, std::nullopt);
+                   U"2026.10.15", 71), false, U"핫픽스에서 기본판으로 역행 금지");
+        auto hotfixRelease = ReleaseInfo(U"2026.10.15_hotfix1", {ReleaseAsset{U"HaneulKeyboard_2026.10.15_hotfix1.zip", *URL::string(U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.10.15_hotfix1/HaneulKeyboard_2026.10.15_hotfix1.zip"), 1000}}, std::nullopt);
         expect(OPTF(UpdateDecision::availableUpdate(U"2026.10.15", hotfixRelease), tag, U""),
                U"2026.10.15_hotfix1", U"핫픽스 파일명과 태그의 실제 업데이트 탐지");
-        auto secondHotfix = ReleaseInfo(U"2026.10.15_hotfix2", {ReleaseAsset(
-            name: U"HaneulKeyboard_2026.10.15_hotfix2.zip",
-            downloadURL: URL(U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.10.15_hotfix2/HaneulKeyboard_2026.10.15_hotfix2.zip")!,
-            size: 1_000)}, std::nullopt);
+        auto secondHotfix = ReleaseInfo(U"2026.10.15_hotfix2", {ReleaseAsset{U"HaneulKeyboard_2026.10.15_hotfix2.zip", *URL::string(U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.10.15_hotfix2/HaneulKeyboard_2026.10.15_hotfix2.zip"), 1000}}, std::nullopt);
         expect(OPTF(UpdateDecision::availableUpdate(U"2026.10.15_hotfix1", secondHotfix), tag, U""),
                U"2026.10.15_hotfix2", U"두 번째 핫픽스도 업데이트로 탐지");
         expect(!(UpdateDecision::availableUpdate(U"2026.10.15_hotfix2", hotfixRelease)).has_value(),
                true, U"더 낮은 번호의 핫픽스는 제공하지 않음");
-        auto installerAsset = ReleaseAsset(U"HaneulKeyboard_2026.10.15_hotfix1.dmg",
-            downloadURL: URL(U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.10.15_hotfix1/HaneulKeyboard_2026.10.15_hotfix1.dmg")!, 1_000);
-        auto dualFormatRelease = ReleaseInfo(hotfixRelease.tag, {installerAsset} + hotfixRelease.assets, std::nullopt);
-        expect(UpdateDecision::availableUpdate(U"2026.10.15", dualFormatRelease)?.opt(asset.name, U""),
+        auto installerAsset = ReleaseAsset{U"HaneulKeyboard_2026.10.15_hotfix1.dmg", *URL::string(U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.10.15_hotfix1/HaneulKeyboard_2026.10.15_hotfix1.dmg"), 1000};
+        auto dualFormatRelease = ReleaseInfo(hotfixRelease.tag, [&] { std::vector<ReleaseAsset> v{installerAsset}; v.insert(v.end(), hotfixRelease.assets.begin(), hotfixRelease.assets.end()); return v; }(), std::nullopt);
+        expect(OPTF(UpdateDecision::availableUpdate(U"2026.10.15", dualFormatRelease), asset.name, U""),
                U"HaneulKeyboard_2026.10.15_hotfix1.zip", U"첫 설치 DMG와 함께 있어도 앱 안 업데이트는 ZIP 선택");
         expect(!(UpdateDecision::availableUpdate(U"2026.10.15_hotfix1", dualFormatRelease)).has_value(),
                true, U"같은 핫픽스는 다시 제공하지 않음");
-        expect(!(UpdateDecision::availableUpdate(U"2026.10.15", release:
-            ReleaseInfo(hotfixRelease.tag, {installerAsset}, std::nullopt))).has_value(),
+        expect(!(UpdateDecision::availableUpdate(U"2026.10.15", ReleaseInfo(hotfixRelease.tag, {installerAsset}, std::nullopt))).has_value(),
                true, U"업데이트 ZIP 누락이면 DMG로 임의 대체하지 않음");
-        expect(UpdateDecision::availableUpdate(U"2026.10.15", release:
-            ReleaseInfo(U"2026.10.15_hotfix", {ReleaseAsset(U"HaneulKeyboard_2026.10.15_hotfix.zip",
-                downloadURL: URL(U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.10.15_hotfix/HaneulKeyboard_2026.10.15_hotfix.zip")!,
-                size: 1_000)}, std::nullopt)) == std::nullopt,
+        expect(UpdateDecision::availableUpdate(U"2026.10.15", ReleaseInfo(U"2026.10.15_hotfix", {ReleaseAsset{U"HaneulKeyboard_2026.10.15_hotfix.zip", *URL::string(U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.10.15_hotfix/HaneulKeyboard_2026.10.15_hotfix.zip"), 1000}}, std::nullopt)) == std::nullopt,
                true, U"번호 없는 옛 핫픽스 태그는 업데이트로 보지 않음(fail-closed)");
 
         // ── 저장소·URL·자산 이름 ──
@@ -1826,103 +1883,102 @@ void runComposerMainBody() {
         expect(UpdateDecision::assetName(U"2026.07"), U"HaneulKeyboard_2026.07.zip", U"업데이트: 자산 이름 = 빌드 스크립트 산출물명");
 
         // ── 허용 호스트(HTTPS만, 2026-09-21 실측 리다이렉트 포함) ──
-        expect(UpdateDecision::isAllowedURL(URL(U"https://github.com/x/y/releases/download/1/a.zip")!), true, U"업데이트: github.com 허용");
-        expect(UpdateDecision::isAllowedURL(URL(U"https://release-assets.githubusercontent.com/x")!), true, U"업데이트: 실측 리다이렉트 호스트 허용");
-        expect(UpdateDecision::isAllowedURL(URL(U"https://objects.githubusercontent.com/x")!), true, U"업데이트: objects.githubusercontent.com 허용");
-        expect(UpdateDecision::isAllowedURL(URL(U"http://github.com/x")!), false, U"업데이트: HTTP 거부");
-        expect(UpdateDecision::isAllowedURL(URL(U"https://evil.example.com/x")!), false, U"업데이트: 다른 호스트 거부");
-        expect(UpdateDecision::isAllowedURL(URL(U"https://github.com.evil.example/x")!), false, U"업데이트: 접두어 함정 거부");
-        expect(UpdateDecision::isAllowedURL(URL(U"https://evilgithub.com/x")!), false, U"업데이트: 접미어 함정 거부");
+        expect(UpdateDecision::isAllowedURL((*URL::string(U"https://github.com/x/y/releases/download/1/a.zip"))), true, U"업데이트: github.com 허용");
+        expect(UpdateDecision::isAllowedURL((*URL::string(U"https://release-assets.githubusercontent.com/x"))), true, U"업데이트: 실측 리다이렉트 호스트 허용");
+        expect(UpdateDecision::isAllowedURL((*URL::string(U"https://objects.githubusercontent.com/x"))), true, U"업데이트: objects.githubusercontent.com 허용");
+        expect(UpdateDecision::isAllowedURL((*URL::string(U"http://github.com/x"))), false, U"업데이트: HTTP 거부");
+        expect(UpdateDecision::isAllowedURL((*URL::string(U"https://evil.example.com/x"))), false, U"업데이트: 다른 호스트 거부");
+        expect(UpdateDecision::isAllowedURL((*URL::string(U"https://github.com.evil.example/x"))), false, U"업데이트: 접두어 함정 거부");
+        expect(UpdateDecision::isAllowedURL((*URL::string(U"https://evilgithub.com/x"))), false, U"업데이트: 접미어 함정 거부");
 
         // ── codesign 요구사항 (#19 보안 검토 P1-1, 2026-09-21) ──
         // 실측: 이 인자 배열 그대로 `/Applications/HaneulKeyboard.app`에 돌리면 exit 0,
         // 팀 ID만 다른 값으로 바꾸면 exit 3(code failed to satisfy specified code requirement(s)).
         {
             auto args = UpdateDecision::codesignArguments(U"/Applications/HaneulKeyboard.app");
-            expect(args.count, 5, U"codesign: 인자 5개");
+            expect(args.size(), 5, U"codesign: 인자 5개");
             expect(args[0], U"--verify", U"codesign: --verify");
             expect(args[1], U"--deep", U"codesign: --deep");
             expect(args[2], U"--strict", U"codesign: --strict");
             expect(args[3], U"-R=anchor apple generic and certificate leaf[subject.OU] = \"6RH6FXY82P\"",
                    U"codesign: 요구사항은 --strict 뒤 한 인자(애플 앵커 + 우리 Team)");
             expect(args[4], U"/Applications/HaneulKeyboard.app", U"codesign: 경로는 맨 뒤");
-            expect(UpdateDecision::codesignRequirement.contains(U"anchor apple generic"), true,
+            expect(contains(UpdateDecision::codesignRequirement(), U"anchor apple generic"), true,
                    U"codesign: 애플 앵커가 요구사항에 있다(자체 서명 위조 차단)");
-            expect(UpdateDecision::codesignRequirement.contains(UpdateDecision::signingTeamIdentifier), true,
+            expect(contains(UpdateDecision::codesignRequirement(), UpdateDecision::signingTeamIdentifier()), true,
                    U"codesign: Team ID 상수를 그대로 쓴다(문자열 사본 없음)");
         }
 
         // ── 릴리스 JSON 파싱(2026-09-21 실측 응답 형태) ──
-        auto releaseJSON = U""U"
-        {"tag_nameU":"2026.09U","nameU":"2026.09U","draftU":false,"prereleaseU":false,
-         "html_urlU":"https:;//github.com/Hyunjin-Cho/HaneulKeyboard/releases/tag/2026.09",
-         U"assets":{
-           {U"name":U"HaneulKeyboard_2026.09.zip",U"browser_download_url":U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.09/HaneulKeyboard_2026.09.zip",U"size":5899281,U"content_type":U"application/zip"},
-           {U"name":U"HaneulKeyboardIM_2026.09.zip",U"browser_download_url":U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.09/HaneulKeyboardIM_2026.09.zip",U"size":100}
-         }}
-        U""U"
-        let release = UpdateDecision.parseRelease(Data(releaseJSON.utf8))
-        expect(release?.tag ?? "U", "2026.09U", "업데이트: tag_name 파싱U")
-        expect(release?.assets.count ?? 0, 2, "업데이트: 자산 2개 파싱U")
-        expect(release?.pageURL?.absoluteString ?? "U", "https:;//github.com/Hyunjin-Cho/HaneulKeyboard/releases/tag/2026.09", "업데이트: html_url 파싱")
-        expect(!(UpdateDecision::parseRelease(Data(U"not json".utf8))).has_value(), true, U"업데이트: JSON 아니면 nil");
-        expect(!(UpdateDecision::parseRelease(Data(U"{}".utf8))).has_value(), true, U"업데이트: tag_name 없으면 nil");
-        expect(!(UpdateDecision::parseRelease(Data(U"{\"tag_name\":\"2026.09\",\"draft\":true}".utf8))).has_value(), true, U"업데이트: draft면 nil(fail-closed)");
-        expect(!(UpdateDecision::parseRelease(Data(U"{\"tag_name\":\"2026.09\",\"prerelease\":true}".utf8))).has_value(), true, U"업데이트: prerelease면 nil");
-        expect(UpdateDecision::parseRelease(Data(U"{\"tag_name\":\"2026.09\"}".utf8))?.assets.count ?? -1, 0, U"업데이트: assets 없으면 빈 배열");
+        const char* releaseJSON = R"JSON({"tag_name":"2026.09","name":"2026.09","draft":false,"prerelease":false,
+ "html_url":"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/tag/2026.09",
+ "assets":[
+   {"name":"HaneulKeyboard_2026.09.zip","browser_download_url":"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.09/HaneulKeyboard_2026.09.zip","size":5899281,"content_type":"application/zip"},
+   {"name":"HaneulKeyboardIM_2026.09.zip","browser_download_url":"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.09/HaneulKeyboardIM_2026.09.zip","size":100}
+ ]})JSON";
+        auto release = UpdateDecision::parseRelease(dataOf(releaseJSON));
+        expect(OPTF(release, tag, U""), U"2026.09", U"업데이트: tag_name 파싱");
+        expect(release ? (long long)release->assets.size() : 0LL, 2, U"업데이트: 자산 2개 파싱");
+        expect(release && release->pageURL ? release->pageURL->absoluteString : Str(U""), U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/tag/2026.09", U"업데이트: html_url 파싱");
+        expect(!(UpdateDecision::parseRelease(dataOf("not json"))).has_value(), true, U"업데이트: JSON 아니면 nil");
+        expect(!(UpdateDecision::parseRelease(dataOf("{}"))).has_value(), true, U"업데이트: tag_name 없으면 nil");
+        expect(!(UpdateDecision::parseRelease(dataOf("{\"tag_name\":\"2026.09\",\"draft\":true}"))).has_value(), true, U"업데이트: draft면 nil(fail-closed)");
+        expect(!(UpdateDecision::parseRelease(dataOf("{\"tag_name\":\"2026.09\",\"prerelease\":true}"))).has_value(), true, U"업데이트: prerelease면 nil");
+        expect(OPTF(UpdateDecision::parseRelease(dataOf("{\"tag_name\":\"2026.09\"}")), assets.size(), -1), 0, U"업데이트: assets 없으면 빈 배열");
         // html_url도 다운로드 URL과 같은 화이트리스트를 통과해야 채워진다 (#19 P2-1, 2026-09-21)
-        expect(UpdateDecision::parseRelease(Data(U"{\"tag_name\":\"2026.09\",\"html_url\":\"https://evil.example.com/releases/tag/2026.09\"}".utf8))?.!(pageURL).has_value(), true,
+        expect([&] { auto r = UpdateDecision::parseRelease(dataOf("{\"tag_name\":\"2026.09\",\"html_url\":\"https://evil.example.com/releases/tag/2026.09\"}")); return !r || !r->pageURL; }(), true,
                U"업데이트: 허용 밖 호스트의 html_url은 버린다(릴리스 노트 링크로 임의 주소 열기 차단)");
-        expect(UpdateDecision::parseRelease(Data(U"{\"tag_name\":\"2026.09\",\"html_url\":\"http://github.com/Hyunjin-Cho/HaneulKeyboard/releases/tag/2026.09\"}".utf8))?.!(pageURL).has_value(), true,
+        expect([&] { auto r = UpdateDecision::parseRelease(dataOf("{\"tag_name\":\"2026.09\",\"html_url\":\"http://github.com/Hyunjin-Cho/HaneulKeyboard/releases/tag/2026.09\"}")); return !r || !r->pageURL; }(), true,
                U"업데이트: HTTP html_url 거부");
-        expect(UpdateDecision::parseRelease(Data(U"{\"tag_name\":\"2026.09\",\"html_url\":\"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/tag/2026.09\"}".utf8))?.OPTF(pageURL, absoluteString, U""),
+        expect([&] { auto r = UpdateDecision::parseRelease(dataOf("{\"tag_name\":\"2026.09\",\"html_url\":\"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/tag/2026.09\"}")); return r && r->pageURL ? r->pageURL->absoluteString : Str(U""); }(),
                U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/tag/2026.09",
                U"업데이트: github.com html_url은 통과");
-        expect(OPTF(UpdateDecision::parseRelease(Data(U"{\"tag_name\":\"2026.09\",\"html_url\":\"https://evil.example.com/x\"}".utf8)), tag, U""), U"2026.09",
+        expect(OPTF(UpdateDecision::parseRelease(dataOf("{\"tag_name\":\"2026.09\",\"html_url\":\"https://evil.example.com/x\"}")), tag, U""), U"2026.09",
                U"업데이트: html_url이 막혀도 릴리스 파싱 자체는 계속된다(링크만 안 보임)");
 
         // ── 자산 선택: 이름 정확 일치 + 허용 URL ──
-        expect(OPTF(UpdateDecision::selectAsset(release!), name, U""), U"HaneulKeyboard_2026.09.zip", U"업데이트: 이름 정확 일치 자산 선택");
-        expect(OPTF(UpdateDecision::selectAsset(release!), size, 0), 5899281, U"업데이트: 자산 크기 전달");
+        expect(OPTF(UpdateDecision::selectAsset(*release), name, U""), U"HaneulKeyboard_2026.09.zip", U"업데이트: 이름 정확 일치 자산 선택");
+        expect(OPTF(UpdateDecision::selectAsset(*release), size, 0), 5899281, U"업데이트: 자산 크기 전달");
         auto imOnly = ReleaseInfo(U"2026.09", {
-            ReleaseAsset(U"HaneulKeyboardIM_2026.09.zip", URL(U"https://github.com/a")!, 1),
-            ReleaseAsset(U"haneulkeyboard_2026.09.zip", URL(U"https://github.com/b")!, 1),
-            ReleaseAsset(U"HaneulKeyboard_2026.09.zip.sig", URL(U"https://github.com/c")!, 1),
+            ReleaseAsset{U"HaneulKeyboardIM_2026.09.zip", *URL::string(U"https://github.com/a"), 1},
+            ReleaseAsset{U"haneulkeyboard_2026.09.zip", *URL::string(U"https://github.com/b"), 1},
+            ReleaseAsset{U"HaneulKeyboard_2026.09.zip.sig", *URL::string(U"https://github.com/c"), 1},
         }, std::nullopt);
         expect(!(UpdateDecision::selectAsset(imOnly)).has_value(), true, U"업데이트: 비슷한 이름은 전부 거부(대소문자·접미·IM 단독)");
         auto badHost = ReleaseInfo(U"2026.09", {
-            ReleaseAsset(U"HaneulKeyboard_2026.09.zip", URL(U"https://evil.example.com/HaneulKeyboard_2026.09.zip")!, 1),
+            ReleaseAsset{U"HaneulKeyboard_2026.09.zip", *URL::string(U"https://evil.example.com/HaneulKeyboard_2026.09.zip"), 1},
         }, std::nullopt);
         expect(!(UpdateDecision::selectAsset(badHost)).has_value(), true, U"업데이트: 허용 밖 호스트 자산 거부");
         auto plainHTTP = ReleaseInfo(U"2026.09", {
-            ReleaseAsset(U"HaneulKeyboard_2026.09.zip", URL(U"http://github.com/x.zip")!, 1),
+            ReleaseAsset{U"HaneulKeyboard_2026.09.zip", *URL::string(U"http://github.com/x.zip"), 1},
         }, std::nullopt);
         expect(!(UpdateDecision::selectAsset(plainHTTP)).has_value(), true, U"업데이트: HTTP 자산 거부");
         auto huge = ReleaseInfo(U"2026.09", {
-            ReleaseAsset(U"HaneulKeyboard_2026.09.zip", URL(U"https://github.com/x.zip")!, UpdateDecision::maxAssetBytes + 1),
+            ReleaseAsset(U"HaneulKeyboard_2026.09.zip", (*URL::string(U"https://github.com/x.zip")), UpdateDecision::maxAssetBytes + 1),
         }, std::nullopt);
         expect(!(UpdateDecision::selectAsset(huge)).has_value(), true, U"업데이트: 크기 상한 초과 자산 거부");
 
         // ── "업데이트 있음" 판정 ──
-        expect(OPTF(UpdateDecision::availableUpdate(U"2026.08", release!), tag, U""), U"2026.09", U"업데이트: 2026.08 → 2026.09 있음");
-        expect(!(UpdateDecision::availableUpdate(U"2026.09", release!)).has_value(), true, U"업데이트: 같은 버전이면 없음");
-        expect(!(UpdateDecision::availableUpdate(U"2026.10", release!)).has_value(), true, U"업데이트: 현재가 더 새면 없음(다운그레이드 금지)");
-        expect(!(UpdateDecision::availableUpdate(U"dev", release!)).has_value(), true, U"업데이트: 현재 버전 형식 오류면 없음");
-        expect(!(UpdateDecision::availableUpdate(U"2026.08", ReleaseInfo(U"v2026.09", release!.assets, std::nullopt))).has_value(), true, U"업데이트: tag 형식 오류면 없음");
+        expect(OPTF(UpdateDecision::availableUpdate(U"2026.08", *release), tag, U""), U"2026.09", U"업데이트: 2026.08 → 2026.09 있음");
+        expect(!(UpdateDecision::availableUpdate(U"2026.09", *release)).has_value(), true, U"업데이트: 같은 버전이면 없음");
+        expect(!(UpdateDecision::availableUpdate(U"2026.10", *release)).has_value(), true, U"업데이트: 현재가 더 새면 없음(다운그레이드 금지)");
+        expect(!(UpdateDecision::availableUpdate(U"dev", *release)).has_value(), true, U"업데이트: 현재 버전 형식 오류면 없음");
+        expect(!(UpdateDecision::availableUpdate(U"2026.08", ReleaseInfo(U"v2026.09", release->assets, std::nullopt))).has_value(), true, U"업데이트: tag 형식 오류면 없음");
         expect(!(UpdateDecision::availableUpdate(U"2026.08", ReleaseInfo(U"2026.09", {}, std::nullopt))).has_value(), true, U"업데이트: 자산 없으면 없음");
         expect(!(UpdateDecision::availableUpdate(U"2026.08", imOnly)).has_value(), true, U"업데이트: 맞는 자산 없으면 없음");
-        expect(UpdateDecision::availableUpdate(U"2026.08", release!)?.opt(asset.downloadURL.absoluteString, U""),
+        expect(OPTF(UpdateDecision::availableUpdate(U"2026.08", *release), asset.downloadURL.absoluteString, U""),
                U"https://github.com/Hyunjin-Cho/HaneulKeyboard/releases/download/2026.09/HaneulKeyboard_2026.09.zip", U"업데이트: 다운로드 URL 전달");
 
         // ── 매월 1일 확인 (2026-11-08 #201, 예전 24시간) ──
-        auto seoul = Calendar(.gregorian);
-        seoul.timeZone = TimeZone(U"Asia/Seoul")!;
-        func at(_ y: Int, _ m: Int, _ d: Int, _ h: Int = 0, _ min: Int = 0, _ sec: Int = 0) -> Date {
-            seoul.date(DateComponents(y, m, d, h, min, sec))!;
-        }
-        func due(_ last: Date?, _ now: Date, Bool = true, Bool = false) -> Bool {
-            UpdateDecision::shouldCheckNow(auto, last, now, forced, seoul);
-        }
+        auto seoul = Calendar::gregorian();
+        seoul.secondsFromGMT = 9 * 3600;   // TimeZone(identifier: "Asia/Seoul") — 1988년 이후 서머타임 없음
+        auto at = [&](int y, int m, int d, int h = 0, int min = 0, int sec = 0) -> Date {
+            DateComponents dc; dc.year = y; dc.month = m; dc.day = d; dc.hour = h; dc.minute = min; dc.second = sec;
+            return *seoul.date(dc);
+        };
+        auto due = [&](std::optional<Date> last, Date now, bool autoCheck = true, bool forced = false) -> bool {
+            return UpdateDecision::shouldCheckNow(autoCheck, last, now, forced, seoul);
+        };
         auto now = at(2026, 11, 8, 12, 0);
         expect(due(std::nullopt, now), true, U"월간 확인: 처음이면 확인");
         expect(due(at(2026, 11, 1, 0, 0, 0), now), false, U"월간 확인: 이번 달 1일 0시에 확인했으면 대기");
@@ -1937,7 +1993,7 @@ void runComposerMainBody() {
         expect(due(now.addingTimeInterval(3600), now), true, U"월간 확인: 마지막 확인이 미래(시계 되감김)면 확인");
         expect(due(std::nullopt, now, false), false, U"월간 확인: 토글 OFF면 자동 확인 안 함(네트워크 0)");
         expect(due(std::nullopt, now, false, true), true, U"월간 확인: 토글 OFF여도 '지금 확인'은 확인");
-        expect(due(now, now, true), true, U"월간 확인: '지금 확인'은 주기 무시");
+        expect(due(now, now, true, true), true, U"월간 확인: '지금 확인'은 주기 무시");
         expect(UpdateDecision::startOfMonth(at(2026, 2, 28, 23), seoul) == at(2026, 2, 1), true, U"월간 확인: 달의 시작");
 
         // ── 버전 상승(다운그레이드·재설치 금지) ──
@@ -1951,22 +2007,22 @@ void runComposerMainBody() {
         expect(UpdateDecision::isVersionIncrease(U"2026.08", std::nullopt, U"2026.09", 51), false, U"버전 상승: 현재 빌드 못 읽으면 거부");
 
         // ── 검증 결과 합성: 하나라도 실패하면 설치 금지 ──
-        auto allPass = UpdateVerification(true, true, true, true, true);
-        expect(allPass.passed, true, U"검증: 5종 통과");
-        expect(allPass.failures.count, 0, U"검증: 실패 목록 비어 있음");
+        auto allPass = UpdateVerification{true, true, true, true, true};
+        expect(allPass.passed(), true, U"검증: 5종 통과");
+        expect(allPass.failures().size(), 0, U"검증: 실패 목록 비어 있음");
         auto oneFail = allPass; oneFail.bundleIDMatches = false;
-        expect(oneFail.passed, false, U"검증: 번들 ID 실패 → 금지");
+        expect(oneFail.passed(), false, U"검증: 번들 ID 실패 → 금지");
         oneFail = allPass; oneFail.sameTeamSigned = false;
-        expect(oneFail.passed, false, U"검증: Team 실패 → 금지");
+        expect(oneFail.passed(), false, U"검증: Team 실패 → 금지");
         oneFail = allPass; oneFail.codesignValid = false;
-        expect(oneFail.passed, false, U"검증: codesign 실패 → 금지");
+        expect(oneFail.passed(), false, U"검증: codesign 실패 → 금지");
         oneFail = allPass; oneFail.notarizationAccepted = false;
-        expect(oneFail.passed, false, U"검증: spctl 실패 → 금지");
-        expect(oneFail.failures.joined(U"|").contains(U"Gatekeeper"), true, U"검증: 실패 사유 문구");
+        expect(oneFail.passed(), false, U"검증: spctl 실패 → 금지");
+        expect(contains(joined(oneFail.failures(), U"|"), U"Gatekeeper"), true, U"검증: 실패 사유 문구");
         oneFail = allPass; oneFail.versionIncreases = false;
-        expect(oneFail.passed, false, U"검증: 버전 상승 실패 → 금지");
-        auto allFail = UpdateVerification(false, false, false, false, false);
-        expect(allFail.failures.count, 5, U"검증: 전부 실패면 사유 5개");
+        expect(oneFail.passed(), false, U"검증: 버전 상승 실패 → 금지");
+        auto allFail = UpdateVerification{false, false, false, false, false};
+        expect(allFail.failures().size(), 5, U"검증: 전부 실패면 사유 5개");
 
         // ── IME 갱신 판단 ──
         expect(UpdateDecision::shouldRefreshIME(50, 51), true, U"IME 갱신: 설치본 < 임베드본");
@@ -1979,40 +2035,40 @@ void runComposerMainBody() {
         // 실측: `ditto -x -k`는 zip의 심볼릭 링크 엔트리를 링크 그대로 만들고, `fileExists`는
         // 그 링크를 따라가므로 검증이 **바깥 번들**에 적용된다. 여기서 먼저 잘라낸다.
         {
-            auto extractDir = U"/private/var/folders/ab/HaneulKeyboardUpdate-1/extract";
+            Str extractDir = U"/private/var/folders/ab/HaneulKeyboardUpdate-1/extract";
             auto good = extractDir + U"/HaneulKeyboard.app";
             expect(UpdateDecision::isSafeExtractedApp(false, true,
-                                                     resolvedAppPath: good, extractDir),
+                                                     good, extractDir),
                    true, U"추출 검사: 추출 폴더 안의 실제 디렉터리는 통과");
             expect(UpdateDecision::isSafeExtractedApp(true, true,
-                                                     resolvedAppPath: good, extractDir),
+                                                     good, extractDir),
                    false, U"추출 검사: 심볼릭 링크면 거부");
             expect(UpdateDecision::isSafeExtractedApp(false, false,
-                                                     resolvedAppPath: good, extractDir),
+                                                     good, extractDir),
                    false, U"추출 검사: 디렉터리가 아니면 거부(파일 하나짜리 위장)");
             expect(UpdateDecision::isSafeExtractedApp(false, true,
-                                                     resolvedAppPath: U"/Applications/HaneulKeyboard.app",
-                                                     resolvedExtractDirPath: extractDir),
+                                                     U"/Applications/HaneulKeyboard.app",
+                                                     extractDir),
                    false, U"추출 검사: 링크를 푼 실경로가 추출 폴더 밖이면 거부");
             expect(UpdateDecision::isSafeExtractedApp(false, true,
-                                                     resolvedAppPath: extractDir, extractDir),
+                                                     extractDir, extractDir),
                    false, U"추출 검사: 추출 폴더 자신은 거부");
             expect(UpdateDecision::isSafeExtractedApp(false, true,
-                                                     resolvedAppPath: extractDir + U"-evil/HaneulKeyboard.app",
-                                                     resolvedExtractDirPath: extractDir),
+                                                     extractDir + U"-evil/HaneulKeyboard.app",
+                                                     extractDir),
                    false, U"추출 검사: 접두어만 같은 형제 폴더 거부");
             expect(UpdateDecision::isSafeExtractedApp(false, true,
-                                                     resolvedAppPath: extractDir + U"/../HaneulKeyboard.app",
-                                                     resolvedExtractDirPath: extractDir),
+                                                     extractDir + U"/../HaneulKeyboard.app",
+                                                     extractDir),
                    false, U"추출 검사: 경로에 .. 가 남아 있으면 거부");
             expect(UpdateDecision::isSafeExtractedApp(false, true,
-                                                     resolvedAppPath: good, extractDir + U"/"),
+                                                     good, extractDir + U"/"),
                    true, U"추출 검사: 추출 폴더 끝 슬래시는 무시");
             expect(UpdateDecision::isSafeExtractedApp(false, true,
-                                                     resolvedAppPath: U"/HaneulKeyboard.app", U"/"),
+                                                     U"/HaneulKeyboard.app", U"/"),
                    false, U"추출 검사: 추출 폴더가 루트면 거부(fail-closed)");
             expect(UpdateDecision::isSafeExtractedApp(false, true,
-                                                     resolvedAppPath: good, U"extract"),
+                                                     good, U"extract"),
                    false, U"추출 검사: 상대 경로면 거부(fail-closed)");
         }
 
@@ -2020,19 +2076,19 @@ void runComposerMainBody() {
         expect(UpdateDecision::isRunningFromDestination(U"/Applications/HaneulKeyboard.app", U"/Applications/HaneulKeyboard.app"), true, U"교체: /Applications에서 실행 중");
         expect(UpdateDecision::isRunningFromDestination(U"/Users/x/Downloads/HaneulKeyboard.app", U"/Applications/HaneulKeyboard.app"), false, U"교체: 다운로드 폴더면 중단");
         expect(UpdateDecision::isRunningFromDestination(U"/Applications/Renamed.app", U"/Applications/HaneulKeyboard.app"), false, U"교체: 이름 바뀐 사본이면 중단");
-        expect(UpdateDecision::replaceStrategy(501, 501, true) == .userAtomic, true, U"교체: 사용자 소유 → 원자 교체");
-        expect(UpdateDecision::replaceStrategy(0, 501, true) == .adminPrompt, true, U"교체: root 소유 → 관리자 프롬프트");
-        expect(UpdateDecision::replaceStrategy(501, 501, false) == .adminPrompt, true, U"교체: 부모 폴더 쓰기 불가 → 관리자 프롬프트");
-        expect(UpdateDecision::replaceStrategy(std::nullopt, 501, true) == .adminPrompt, true, U"교체: 소유자 못 읽으면 관리자 프롬프트");
+        expect(UpdateDecision::replaceStrategy(501, 501, true) == UpdateDecision::ReplaceStrategy::userAtomic, true, U"교체: 사용자 소유 → 원자 교체");
+        expect(UpdateDecision::replaceStrategy(0, 501, true) == UpdateDecision::ReplaceStrategy::adminPrompt, true, U"교체: root 소유 → 관리자 프롬프트");
+        expect(UpdateDecision::replaceStrategy(501, 501, false) == UpdateDecision::ReplaceStrategy::adminPrompt, true, U"교체: 부모 폴더 쓰기 불가 → 관리자 프롬프트");
+        expect(UpdateDecision::replaceStrategy(std::nullopt, 501, true) == UpdateDecision::ReplaceStrategy::adminPrompt, true, U"교체: 소유자 못 읽으면 관리자 프롬프트");
 
         expect(joined(typeWordsViaController({U"a24", U"so"}), U" "), U"a24 내", U"숫자 이름 뒤 한국어 보호");
         expect(typeViaController(U"123 a24").committedText(), U"123 a24", U"일반 숫자 뒤 공백에서 새 이름 시작");
         expect(typeViaControllerWithPersonalDictionary(U"x9q", PersonalDictionary::empty()).committedText(), U"ㅌ9ㅂ", U"개인 사전 제거 후 미등록 이름 유지");
 
         // 2026-10-06 (#74): 대표 범주의 실제 컨트롤러 경로 + 개인 사전 금지 우선 회귀.
-        auto categoryText = try! String(U"dictionary/records/2026-10-06-nature-film-coverage.txt", .utf8);
-        auto categoryWords = categoryText.split(U"\n").map(String.init).filter { !$0.hasPrefix(U"#") && !$0.isEmpty; }
-        expect(categoryWords.count, 201, U"범주 대표 이름 표본 수");
+        auto categoryText = readTextOrDie(U"dictionary/records/2026-10-06-nature-film-coverage.txt");
+        auto categoryWords = nonCommentLines(categoryText);
+        expect(categoryWords.size(), 201, U"범주 대표 이름 표본 수");
         for (auto&& name : categoryWords) {
             expect(typeViaController(name).committedText(), name, (Str(U"범주 이름 자동 변환: ") + toS(name)));
             auto hangul = typeViaController(name, false).committedText();
@@ -2042,11 +2098,11 @@ void runComposerMainBody() {
 
         // 2026-10-08: 아트 용어의 실제 입력 결과와 개인 사전 금지 우선.
         // slab=니뮤는 한글 표현 보호 때문에 curated 승격에서 제외했다.
-        auto artText = try! String(U"dictionary/records/2026-10-08-art-design-coverage.txt", .utf8);
-        auto artWords = artText.split(U"\n").map(String.init).filter { !$0.hasPrefix(U"#") && !$0.isEmpty; }
-        expect(artWords.count, 202, U"아트·디자인 대표 용어 표본 수");
+        auto artText = readTextOrDie(U"dictionary/records/2026-10-08-art-design-coverage.txt");
+        auto artWords = nonCommentLines(artText);
+        expect(artWords.size(), 202, U"아트·디자인 대표 용어 표본 수");
         for (auto&& word : artWords) {
-            expect(typeViaController(word).committedText(), word == U"slab" ? U"니뮤" : word,
+            expect(typeViaController(word).committedText(), word == U"slab" ? Str(U"니뮤") : word,
                    (Str(U"아트 용어 자동 변환/한글 보호: ") + toS(word)));
             auto hangul = typeViaController(word, false).committedText();
             expect(hangul != word, true, (Str(U"아트 용어 자동 변환 OFF: ") + toS(word)));
@@ -2070,7 +2126,7 @@ void runComposerMainBody() {
             for (auto&& ch : name) { typeKeyViaController(ch, composer, client); }
             // 2026-11-04 (오너 결정): 단어 첫머리 숫자는 앱에 바로 들어간다(CLI 숫자 선택). 800T는 800이 먼저 확정되고
             // 경계에서 뒤 글자만 넣는다(앞 숫자를 붙여 예전 판정 그대로). 되돌림 쌍은 화면 단어 전체(800ㅆ↔800T)다.
-            auto lead = String(name.prefix(\.isNumber));
+            Str lead; for (Char ch : name) { if (!isNumber(ch)) break; lead += ch; }
             auto raw = lead + client.marked;
             expect(client.committedText(), lead, (Str(U"숫자 이름: 경계 전 확정 없음 ") + toS(name)));
             composer.commit(client, true);
@@ -2078,7 +2134,7 @@ void runComposerMainBody() {
             expect(OPTF(composer.lastConversion(), hangul, U""), raw, (Str(U"숫자 이름: 전체 되돌림 쌍 ") + toS(name)));
             expect(!(composer.lastEnglishWord()).has_value(), true, (Str(U"숫자 이름: 다음 한국어 문맥 보호 ") + toS(name)));
             expect(OPTF(KoreanComposer::resolveToggle(name + U" ", name, raw,
-                                                 atDocStart: true), text, U""), raw, (Str(U"숫자 이름: 직후 되돌리기 ") + toS(name)));
+                                                 true), text, U""), raw, (Str(U"숫자 이름: 직후 되돌리기 ") + toS(name)));
             expect(typeViaController(name, false).committedText(), raw, (Str(U"숫자 이름: 자동 변환 OFF ") + toS(name)));
             expect(typeViaControllerWithPersonalDictionary(name, pdBlock({lowercased(name)})).committedText(),
                    raw, (Str(U"숫자 이름: 영어 금지 ") + toS(name)));
@@ -2103,7 +2159,7 @@ void runComposerMainBody() {
             composer.resetEnglishContext();
             for (auto&& ch : Str(U"a1")) { typeKeyViaController(ch, composer, client); }
             expect(composer.deleteBackward(client), true, U"숫자 이름: 숫자 백스페이스");
-            typeKeyViaController(U"k", composer, client);
+            typeKeyViaController(U'k', composer, client);
             expect(client.marked, U"마", U"숫자 삭제 후 이전 한글 음절 조합 복원");
             composer.commit(client, false);
         }
@@ -2112,7 +2168,7 @@ void runComposerMainBody() {
             for (auto&& ch : U"a" + repeating(U"2", 90)) { typeKeyViaController(ch, composer, client); }
             composer.commit(client, true);
             expect(client.committedText(), U"ㅁ" + repeating(U"2", 90), U"숫자 이름: 긴 후보 유실 없이 원문 유지");
-            expect(client.marked.isEmpty, true, U"숫자 이름: 긴 후보 조합 종료");
+            expect(client.marked.empty(), true, U"숫자 이름: 긴 후보 조합 종료");
         }
         for (auto&& invalid : std::vector<Str>{U"'apple", U"a'b'c", U"a’’b", U"123", U"a-24"}) {
             expect(!(PersonalDictionary::normalizedForceEntry(invalid)).has_value(), true, (Str(U"개인 사전: 불가능한 전체 단어 거부 ") + toS(invalid)));
@@ -2120,11 +2176,11 @@ void runComposerMainBody() {
         expect(opt(PersonalDictionary::normalizedForceEntry(U" A7R "), U""), U"a7r", U"개인 사전: 숫자 이름 정규화");
         expect(opt(PersonalDictionary::normalizedBlockEntry(U"ㅁ24"), U""), U"ㅁ24", U"개인 사전: 숫자 한글형 금지");
         expect(opt(PersonalDictionary::normalizedBlockEntry(U"애ㅜ’ㅅ"), U""), U"애ㅜ'ㅅ", U"개인 사전: 한글형 곱은 아포스트로피 정규화");
-        for (auto&& word : std::vector<Str>{U"don't", U"don’t", U"a16z", U"a7R", U"ㅁ24", U"한글".decomposedStringWithCanonicalMapping}) {
+        for (auto&& word : std::vector<Str>{U"don't", U"don’t", U"a16z", U"a7R", U"ㅁ24", nfd(U"한글")}) {
             auto found = KoreanComposer::wordBeforeCursor(U"🎬 " + word + U"! ", false);
             expect(OPTF(found, word, U""), word, (Str(U"수동 토글: 전체 단어 추출 ") + toS(word)));
             expect(OPTF(found, trailing, -1), 2, (Str(U"수동 토글: UTF-16 뒤 경계 유지 ") + toS(word)));
-            expect(ManualToggle::manualToggle(OPTF(found, word, U"")) != std::nullopt, true, (Str(U"수동 토글: 추출 후 실제 변환 ") + toS(word)));
+            expect(ManualToggle::manualToggle(OPTF(found, word, Str(U""))).has_value(), true, (Str(U"수동 토글: 추출 후 실제 변환 ") + toS(word)));
         }
         expect(OPTF(KoreanComposer::wordBeforeCursor(U"'apple' ", true), word, U""), U"apple", U"수동 토글: 바깥 따옴표 유지");
         expect(!(KoreanComposer::resolveToggle(U"don't ", U"t", U"ㅅ", true)).has_value(),
@@ -2133,8 +2189,8 @@ void runComposerMainBody() {
                true, U"되돌림: 숫자 이름 앞 조각만 매칭 금지");
         expect(!(KoreanComposer::wordBeforeCursor(U"a16z", false)).has_value(), true, U"수동 토글: 읽기 창 잘린 이름 보호");
         auto recentNumeric = RecentReverts().recording(U"ㅁ24", U"A24");
-        expect(OPTF(recentNumeric.entries.first, english, U""), U"A24", U"최근 되돌림: 숫자 이름 대소문자 보존");
-        expect(opt(PersonalDictionary::normalizedBlockEntry(OPTF(recentNumeric.entries.first, english, U"")), U""), U"a24", U"최근 되돌림: 금지로 이동 가능");
+        expect(OPTF(firstOf(recentNumeric.entries()), english, U""), U"A24", U"최근 되돌림: 숫자 이름 대소문자 보존");
+        expect(opt(PersonalDictionary::normalizedBlockEntry(OPTF(firstOf(recentNumeric.entries()), english, U"")), U""), U"a24", U"최근 되돌림: 금지로 이동 가능");
         for (auto&& blocked : std::vector<Str>{U"apple2", U"메ㅔㅣㄷ2"}) {
             expect(typeViaControllerWithPersonalDictionary(U"apple2", pdLists({}, {blocked})).committedText(),
                    U"메ㅔㅣㄷ2", (Str(U"숫자 금지 목록: 부분 영어 변환도 막음 ") + toS(blocked)));
@@ -2144,13 +2200,14 @@ void runComposerMainBody() {
 
         // ── 2026-10-07 (#82): 단위·수량 — 실제 컨트롤러와 같은 키 분배 ──
         // 검역에서 확인한 실제 한글 충돌은 숫자 뒤에서도 그대로 남긴다.
-        auto quantityKoreanCollisions = {U"dm": U"으", U"dl": U"이", U"cl": U"치", U"wk": U"자", U"em": U"드"}
+        const std::map<Str, Str> quantityKoreanCollisions = {{U"dm", U"으"}, {U"dl", U"이"}, {U"cl", U"치"}, {U"wk", U"자"}, {U"em", U"드"}};
         // 2026-11-10 오너 결정(#222): 소문자 gb(휴)·tb(슈)는 숫자에 붙여 쓸 때만 단위다. 띄어 쓴 `100 휴`는 한글.
-        auto spacedKoreanCollisions = {U"gb": U"휴", U"tb": U"슈"}
-        for (auto&& unit : MeasurementUnits::symbols.sorted()) {
+        const std::map<Str, Str> spacedKoreanCollisions = {{U"gb", U"휴"}, {U"tb", U"슈"}};
+        for (auto&& unit : sortedOf(MeasurementUnits::symbols())) {
             auto raw = typeViaController(unit, false).committedText();
             for (auto& [amount, separator] : KV{{U"100", U""}, {U"100", U" "}, {U"1.25", U""}}) {
-                auto expected = quantityKoreanCollisions[unit] ?? (separator == U" " ? spacedKoreanCollisions[unit] : std::nullopt) ?? unit;
+                auto lookup = [](const std::map<Str, Str>& m, const Str& k) -> std::optional<Str> { auto it = m.find(k); return it == m.end() ? std::nullopt : std::optional<Str>(it->second); };
+                auto expected = lookup(quantityKoreanCollisions, unit).value_or((separator == U" " ? lookup(spacedKoreanCollisions, unit) : std::nullopt).value_or(unit));
                 expect(typeViaController(amount + separator + unit).committedText(), amount + separator + expected,
                        (Str(U"단위 전수 수량: ") + toS(amount) + toS(separator) + toS(unit)));
             }
@@ -2207,7 +2264,7 @@ void runComposerMainBody() {
                U"100ㅢ", U"단위: 전체 강제보다 단위 금지 우선");
         for (auto&& blocked : std::vector<Str>{U"1.5ml", U"1.5ㅢ"}) {
             auto dictionary = pdLists({}, {blocked});
-            expect(dictionary.block.contains(blocked), true, (Str(U"소수 단위 금지 등록: ") + toS(blocked)));
+            expect(dictionary.block.count(blocked) > 0, true, (Str(U"소수 단위 금지 등록: ") + toS(blocked)));
             expect(typeViaControllerWithPersonalDictionary(U"1.5ml", dictionary).committedText(),
                    U"1.5ㅢ", (Str(U"소수 단위 금지 적용: ") + toS(blocked)));
         }
@@ -2224,7 +2281,7 @@ void runComposerMainBody() {
             expect(!(composer.lastEnglishWord()).has_value(), true, (Str(U"단위: 다음 한글 문맥 보호 ") + toS(value)));
             expect(OPTF(composer.lastConversion(), hangul, U""), raw, (Str(U"단위: 전체 원문 저장 ") + toS(value)));
             expect(OPTF(KoreanComposer::resolveToggle(value + U" ", value, raw,
-                                                 atDocStart: true), text, U""), raw, (Str(U"단위: 전체 수량 되돌림 ") + toS(value)));
+                                                 true), text, U""), raw, (Str(U"단위: 전체 수량 되돌림 ") + toS(value)));
         }
         {
             FakeClient client; KoreanComposer composer;
@@ -2257,7 +2314,7 @@ void runComposerMainBody() {
         // 이제 조합이 없을 때 숫자는 바로 앱에 들어가고(붙잡지 않음), 수량·이름 변환은 경계에서 예전과 같은 결과를 낸다.
         {
             FakeClient client; KoreanComposer composer;
-            expect(composer.handleDigit(U"1", client), false, U"CLI: 첫머리 숫자는 붙잡지 않음");
+            expect(composer.handleDigit(U'1', client), false, U"CLI: 첫머리 숫자는 붙잡지 않음");
             for (auto&& digit : Str(U"1234567890")) {
                 FakeClient c; KoreanComposer k;
                 typeKeyViaController(digit, k, c);
@@ -2296,8 +2353,8 @@ void runComposerMainBody() {
             expect(client.committedText(), U"10apple", U"리뷰 F5: 10apple 변환");
             auto pair = composer.lastConversion();
             expect((OPTF(pair, hangul, U"")) + U"|" + (OPTF(pair, english, U"")), U"10메ㅔㅣㄷ|10apple", U"리뷰 F5: 되돌림 쌍은 화면 단어 전체");
-            expect(OPTF(KoreanComposer::resolveToggle(U"10apple ", pair?.opt(english, U""), pair?.opt(hangul, U""),
-                                                atDocStart: true), text, U""), U"10메ㅔㅣㄷ", U"리뷰 F5: 10apple 되돌리기");
+            expect(OPTF(KoreanComposer::resolveToggle(U"10apple ", OPTF(pair, english, U""), OPTF(pair, hangul, U""),
+                                                true), text, U""), U"10메ㅔㅣㄷ", U"리뷰 F5: 10apple 되돌리기");
         }
         auto longQuantity = repeating(U"1", 95);
         expect(typeViaController(longQuantity).committedText(), longQuantity, U"단위: 긴 숫자 유실 없음");

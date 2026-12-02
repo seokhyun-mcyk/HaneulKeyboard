@@ -1,4 +1,4 @@
-# 하늘키보드 TSF 입력기 DLL 빌드 (x64 + x86). llvm-mingw clang++ 직접 호출, 설치 불필요.
+﻿# 하늘키보드 TSF 입력기 DLL 빌드 (x64 + x86). llvm-mingw clang++ 직접 호출, 설치 불필요.
 # 사용: pwsh windows/scripts/build_tsf.ps1 [-Engine mini|engine]
 #   mini   : 임시 두벌식 조합기(MiniComposer.cpp) — 기본
 #   engine : windows/build/engine/<arch>/libhaneul_engine.a + windows/tsf/EngineAdapter.cpp (엔진 이식 완료 후)
@@ -82,14 +82,21 @@ foreach ($t in @(@{arch = 'x64'; triple = 'x86_64-w64-mingw32'; eng = 'x86_64'},
 $results
 
 
-# 등록 없이 하는 점검(조합기·COM·실제 TSF 스레드 관리자 활성화). mini 엔진일 때만.
-if ($Engine -eq 'mini') {
-    foreach ($t in @(@{arch = 'x64'; triple = 'x86_64-w64-mingw32'}, @{arch = 'x86'; triple = 'i686-w64-mingw32'})) {
-        $exe = Join-Path $Out "smoke_$($t.arch).exe"
-        & "$Bin\$($t.triple)-clang++.exe" -std=c++20 -O1 -static "-I$Tsf" (Join-Path $Tsf 'smoke\SmokeTest.cpp') (Join-Path $Tsf 'Guids.cpp') (Join-Path $Tsf 'MiniComposer.cpp') -o $exe -lole32 -loleaut32 -luuid -luser32
-        if ($LASTEXITCODE) { throw "점검 빌드 실패 ($($t.arch))" }
-        $o = & $exe (Join-Path $Out "$($t.arch)\HaneulKeyboard.dll")
-        "smoke $($t.arch): $($o | Select-Object -Last 1)"
-        if ($LASTEXITCODE) { $o; throw "점검 실패 ($($t.arch))" }
+# 등록 없이 하는 점검(조합기·COM·실제 TSF 스레드 관리자 활성화). engine 일 때는 엔진 경로 시험(가상 키 → KeyHandler)도 돈다.
+foreach ($t in @(@{arch = 'x64'; triple = 'x86_64-w64-mingw32'; eng = 'x86_64'}, @{arch = 'x86'; triple = 'i686-w64-mingw32'; eng = 'i686'})) {
+    $exe = Join-Path $Out "smoke_$($t.arch).exe"
+    $smokeSrc = @((Join-Path $Tsf 'smoke\SmokeTest.cpp'), (Join-Path $Tsf 'Guids.cpp'), (Join-Path $Tsf 'MiniComposer.cpp'))
+    $smokeArgs = @()
+    if ($Engine -eq 'engine') {
+        $smokeSrc += Join-Path $Tsf 'EngineAdapter.cpp'
+        $smokeSrc += @('InputController.cpp', 'SlashEnglishSession.cpp', 'Settings.cpp', 'KeyTranslator.cpp') | ForEach-Object { Join-Path $Shared $_ }
+        $smokeArgs = @('-DHK_SMOKE_ENGINE', '-DUNICODE', '-D_UNICODE', "-I$Repo\windows\engine", "-L$Repo\windows\build\engine\$($t.eng)", '-lhaneul_engine', '-ladvapi32')
     }
+    & "$Bin\$($t.triple)-clang++.exe" -std=c++20 -O1 -static "-I$Tsf" @smokeSrc -o $exe @smokeArgs -lole32 -loleaut32 -luuid -luser32
+    if ($LASTEXITCODE) { throw "점검 빌드 실패 ($($t.arch))" }
+    $o = & $exe (Join-Path $Out "$($t.arch)\HaneulKeyboard.dll")
+    $code = $LASTEXITCODE
+    $o | Where-Object { $_ -match '^(FAIL|     got)' }
+    "smoke $($t.arch): $($o | Select-Object -Last 1)"
+    if ($code) { throw "점검 실패 ($($t.arch))" }
 }

@@ -34,8 +34,9 @@ if ($SkipTests) { exit 0 }
 $tsrcs = @(Get-ChildItem $tst -Filter *.cpp | % FullName)
 if (-not $tsrcs) { Write-Host '테스트 .cpp 가 아직 없다.'; exit 2 }
 $exe = Join-Path $out 'haneul_engine_tests.exe'
-& x86_64-w64-mingw32-clang++ @flags @tsrcs (Join-Path $out 'x86_64\libhaneul_engine.a') -lnormaliz -static -o $exe
+& x86_64-w64-mingw32-clang++ @flags -municode @tsrcs (Join-Path $out 'x86_64\libhaneul_engine.a') -lnormaliz -static -o $exe
 if ($LASTEXITCODE) { throw 'test link fail' }
-# 테스트는 저장소 Resources/IM 을 사전 위치로 쓴다(러너가 인자로 받는다).
-& $exe (Join-Path $repo 'Resources\IM')
-exit $LASTEXITCODE
+# 테스트는 저장소 루트에서 실행한다(Resources/IM 상대 경로).
+Push-Location $repo
+try { & $exe; $rc = $LASTEXITCODE } finally { Pop-Location }
+exit $rc

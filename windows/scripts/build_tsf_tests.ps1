@@ -1,4 +1,4 @@
-# windows/shared + windows/tests_tsf 시험 빌드·실행. 저장소 루트에서 실행한다(Resources/IM 상대 경로).
+﻿# windows/shared + windows/tests_tsf 시험 빌드·실행. 저장소 루트에서 실행한다(Resources/IM 상대 경로).
 #   pwsh windows/scripts/build_tsf_tests.ps1            # 엔진 없이 되는 시험
 #   pwsh windows/scripts/build_tsf_tests.ps1 -Engine    # windows/build/engine/x64/libhaneul_engine.a 와 함께(엔진 구역 포함)
 param([switch]$Engine)
@@ -11,8 +11,8 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $common = @('-std=c++20', '-O1', '-static', '-Wall', '-Wno-unused-parameter', '-Wno-unused-function')
 $engineArgs = @()
 if ($Engine) {
-    $lib = Join-Path $Repo 'windows\build\engine\x64'
-    if (-not (Test-Path (Join-Path $lib 'libhaneul_engine.a'))) { throw '엔진 라이브러리가 아직 없어요: windows\build\engine\x64\libhaneul_engine.a' }
+    $lib = Join-Path $Repo 'windows\build\engine\x86_64'
+    if (-not (Test-Path (Join-Path $lib 'libhaneul_engine.a'))) { throw '엔진 라이브러리가 아직 없어요: windows\build\engine\x86_64\libhaneul_engine.a' }
     $engineArgs = @('-DHK_WITH_ENGINE', "-L$lib", '-lhaneul_engine')
 }
 $tests = @(
