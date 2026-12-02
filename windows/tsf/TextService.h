@@ -57,6 +57,10 @@ private:
     haneul::WinModifiers currentModifiers() const;
     bool runSession(ITfContext *pic, const std::function<void(TsfHost &)> &fn);
     void handleKeyDown(ITfContext *pic, WPARAM vk, LPARAM lParam, WINBOOL *pfEaten);
+    bool runControllerKey(ITfContext *pic, unsigned vk, LPARAM lParam, const haneul::WinModifiers &mods, bool insertIfUnhandled,
+                          bool *handled);
+    bool sameTestedKey(unsigned vk, LPARAM lParam) const;
+    void rememberTestedKey(unsigned vk, LPARAM lParam, bool eaten);
     bool isPasswordField(TfEditCookie ec, ITfContext *pic);
     void setAttribute(TfEditCookie ec, ITfContext *pic, ITfRange *range);
     void clearAttribute(TfEditCookie ec, ITfContext *pic, ITfRange *range);
@@ -80,4 +84,12 @@ private:
     bool capsLatched_ = false;
     bool secureNow_ = false;            // 이번 편집 세션의 비밀번호 칸 판정(InputController::isSecureInputActive)
     haneul::CapsLockGesture capsGesture_;
+    // OnTestKeyDown 에서 이미 처리한 키(글자를 내지 않는 키). 같은 키의 OnKeyDown·재질문은 다시 처리하지 않고 이 결과를 돌려준다.
+    struct TestedKey {
+        bool valid = false;
+        unsigned vk = 0;
+        LPARAM lParam = 0;
+        LONG msgTime = 0;
+        bool eaten = false;
+    } tested_;
 };

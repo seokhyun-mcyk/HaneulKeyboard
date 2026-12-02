@@ -30,3 +30,8 @@
 - 엔진의 `ComposerClient`(insertText / setMarkedText)를 TSF 편집 세션으로 구현한다.
 - Caps Lock 한/영 전환, Shift+Space 되돌리기, 슬래시 영어는 HaneulInputController.swift 의 판정을 그대로 옮긴다.
 - 등록은 관리자 권한이 필요하다(regsvr32). 개발 중에는 등록하지 않고 빌드·정적 점검까지만 한다.
+## 실입력 시험 (2026-12-02)
+- `pwsh windows/tools/live_test/run_live_test.ps1 [-Modes ctf,edit] [-DebugLog] [-Installed]`: 개발 DLL 을 `windows\build\devdll\HaneulKeyboard_<시각>.dll` 로 복사해 HKCU CLSID 로 잠깐 덮고(관리자 불필요, 끝나면 키 삭제), `LiveTest.exe` 가 자기 창(RichEdit/EDIT)에만 하늘키보드 프로필을 켜서(`ActivateProfile`, 창이 앞으로 온 뒤) SendInput 스캔 코드로 키를 보낸다. 키마다 전경 창을 확인하고 아니면 중단한다. 결과: `windows\build\live_test\result_<mode>.txt`.
+- 모드: `ctf` = RichEdit + SES_USECTF(TSF 앱), `edit` = 기본 EDIT(IMM32→CUAS, 일반 Win32 앱), `raw` = 입력기 없이 키 도착만 기록.
+- 이 개발 PC 에서는 다른 프로세스가 P 키를 저수준 훅 뒤에서 삼킨다(raw 모드: 저수준 훅에는 P 가 오지만 창에는 안 옴). P 가 들어간 케이스 실패는 입력기 문제가 아니다.
+- 미해결: CUAS(edit 모드)에서 조합이 키마다 바로 끝난다(StartComposition 직후 OnCompositionTerminated) → 자모가 낱자로 확정된다. 설치본도 같다.

@@ -7,7 +7,20 @@
 #include "LangBarButton.h"
 #include <inputscope.h>
 #include <climits>
+#include <cstdarg>
+#include <cstdio>
 
+// 진단 기록: %TEMP%\haneul_debug.on 파일이 있을 때만 %TEMP%\haneul_debug.log 에 키 처리를 적는다.
+static void HkDbg(const char *fmt, ...) {
+    static int on = -1;
+    if (!on) return;
+    wchar_t tmp[MAX_PATH]; GetTempPathW(MAX_PATH, tmp);
+    if (on < 0) { std::wstring p = std::wstring(tmp) + L"haneul_debug.on"; on = GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES; }
+    if (!on) return;
+    char buf[512]; va_list ap; va_start(ap, fmt); vsnprintf(buf, sizeof buf, fmt, ap); va_end(ap);
+    std::wstring lp = std::wstring(tmp) + L"haneul_debug.log";
+    FILE *fp = _wfopen(lp.c_str(), L"a"); if (fp) { fprintf(fp, "%llu %s\n", (unsigned long long)GetTickCount64(), buf); fclose(fp); }
+}
 using haneul::NSRange;
 using haneul::Str;
 
@@ -33,6 +46,19 @@ private:
 };
 
 bool KeyIsDown(int vk) { return (GetKeyState(vk) & 0x8000) != 0; }
+
+// Shift·Ctrl·Alt·Win 단독. 맥에서는 handle() 에 오지 않는 키라 조합을 확정하지도, 먹지도 않는다(Shift 누르는 순간 확정하면 ㅆ 같은 쌍자음이 깨진다).
+bool IsModifierOnly(unsigned vk) {
+    return vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU || vk == VK_LWIN || vk == VK_RWIN || (vk >= VK_LSHIFT && vk <= VK_RMENU);
+}
+
+// 글자를 내는 키(Ctrl·Alt·Win 없이 US 배열 글자가 있는 키, Space 포함).
+// 맥 컨트롤러가 handle()=false 로 "앱이 넣게" 한 글자는, TSF 에서는 이미 OnTestKeyDown 에서 먹었으므로(먹은 뒤 돌려주면
+// TSF 앱에서는 VK_PROCESSKEY 로 사라진다) TIP 가 같은 편집 세션에서 직접 넣는다.
+bool ProducesCharacter(unsigned vk, const haneul::WinModifiers &m) {
+    if (m.control || m.alt || m.win) return false;
+    return haneul::usLayoutCharacter(vk, m.shift) != 0;
+}
 double NowSeconds() { return GetTickCount64() / 1000.0; }
 
 std::optional<Str> ExeName() {
@@ -159,8 +185,9 @@ public:
             }
             ITfContextComposition *cc = nullptr;
             if (start && SUCCEEDED(pic_->QueryInterface(IID_ITfContextComposition, (void **)&cc)) && cc) {
-                if (SUCCEEDED(cc->StartComposition(ec_, start, static_cast<ITfCompositionSink *>(&s_), &s_.composition_)) &&
-                    s_.composition_) {
+                HRESULT shr = cc->StartComposition(ec_, start, static_cast<ITfCompositionSink *>(&s_), &s_.composition_);
+                HkDbg("StartComposition hr=%08lX comp=%p", (unsigned long)shr, (void *)s_.composition_);
+                if (SUCCEEDED(shr) && s_.composition_) {
                     s_.compositionContext_ = pic_;
                     pic_->AddRef();
                 }
@@ -180,6 +207,21 @@ public:
         r->Release();
     }
     std::optional<Str> bundleIdentifier() override { return ExeName(); }
+
+    // 앱이 키를 처리했다면 넣었을 글자를 커서(선택 영역은 대체) 자리에 넣는다. 조합은 건드리지 않고 끝낸다.
+    bool insertAtSelection(const Str &text) {
+        if (s_.composition_ && s_.compositionContext_ == pic_) s_.endComposition(ec_);
+        std::u16string t = haneul::toUtf16(text);
+        ITfInsertAtSelection *ias = nullptr;
+        if (FAILED(pic_->QueryInterface(IID_ITfInsertAtSelection, (void **)&ias)) || !ias) return false;
+        ITfRange *r = nullptr;
+        HRESULT hr = ias->InsertTextAtSelection(ec_, 0, reinterpret_cast<const WCHAR *>(t.c_str()), (LONG)t.size(), &r);
+        ias->Release();
+        if (FAILED(hr) || !r) return false;
+        collapseToEnd(r);
+        r->Release();
+        return true;
+    }
 
 private:
     NSRange extent(ITfRange *r) {
@@ -280,11 +322,13 @@ STDMETHODIMP TextService::ActivateEx(ITfThreadMgr *ptim, TfClientId tid, DWORD) 
         cat->Release();
     }
     initLangBar();
+    HkDbg("ActivateEx tid=%lu keySink=%d", (unsigned long)tid, (int)keySinkAdvised_);
     handler_->activate(nullptr);   // activateServer: 설정만 읽는다(문서 질의 없음 — 맥 주석: Chromium 교착 방지)
     return S_OK;
 }
 
 STDMETHODIMP TextService::Deactivate() {
+    HkDbg("Deactivate");
     if (compositionContext_) {
         ITfContext *pic = compositionContext_;
         pic->AddRef();
@@ -327,6 +371,7 @@ bool TextService::runSession(ITfContext *pic, const std::function<void(TsfHost &
     HRESULT hrSession = E_FAIL;
     HRESULT hr = pic->RequestEditSession(clientId_, es, TF_ES_SYNC | TF_ES_READWRITE, &hrSession);
     es->Release();
+    if (FAILED(hr) || FAILED(hrSession)) HkDbg("RequestEditSession failed hr=%08lX hrSession=%08lX", (unsigned long)hr, (unsigned long)hrSession);
     return SUCCEEDED(hr) && SUCCEEDED(hrSession);
 }
 
@@ -362,16 +407,105 @@ haneul::WinModifiers TextService::currentModifiers() const {
     return m;
 }
 
-STDMETHODIMP TextService::OnTestKeyDown(ITfContext *, WPARAM wParam, LPARAM, WINBOOL *pfEaten) {
+bool TextService::sameTestedKey(unsigned vk, LPARAM lParam) const {
+    return tested_.valid && tested_.vk == vk && tested_.lParam == lParam && tested_.msgTime == GetMessageTime();
+}
+void TextService::rememberTestedKey(unsigned vk, LPARAM lParam, bool eaten) {
+    tested_.valid = true;
+    tested_.vk = vk;
+    tested_.lParam = lParam;
+    tested_.msgTime = GetMessageTime();
+    tested_.eaten = eaten;
+}
+
+// 키 처리 위치(TSF 규칙: Test 에서 TRUE 를 돌려준 키는 OnKeyDown 에서 FALSE 를 돌려줘도 앱에 돌아가지 않는다).
+//  - 글자를 내는 키: Test 에서 먹고 OnKeyDown 에서 컨트롤러를 돌린다. 컨트롤러가 false 면 그 글자를 TIP 가 직접 넣는다.
+//  - 글자를 내지 않는 키(Enter·Tab·Backspace·Delete·방향키·Esc·Ctrl/Alt 조합 등): Test 안에서 동기 편집 세션으로
+//    컨트롤러를 돌리고(조합 확정·상태 갱신) 그 결과를 돌려준다. false 면 앱이 원래대로 처리한다.
+//  - 수정 키 단독: 건드리지 않는다.
+STDMETHODIMP TextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, WINBOOL *pfEaten) {
     if (!pfEaten) return E_INVALIDARG;
-    auto route = haneul::routeKey((unsigned)wParam, englishMode_, currentModifiers());
-    *pfEaten = route != haneul::KeyRoute::passThrough || handler_->hasPendingComposition();
+    const unsigned vk = (unsigned)wParam;
+    if (sameTestedKey(vk, lParam)) {   // 같은 키를 다시 묻는 경우: 이미 처리했다
+        *pfEaten = tested_.eaten;
+        return S_OK;
+    }
+    tested_.valid = false;
+    const haneul::WinModifiers mods = currentModifiers();
+    const auto route = haneul::routeKey(vk, englishMode_, mods);
+    int how = 0;
+    switch (route) {
+    case haneul::KeyRoute::capsLockGesture:
+    case haneul::KeyRoute::modeToggle:
+    case haneul::KeyRoute::directLetter:
+        *pfEaten = TRUE;
+        break;
+    case haneul::KeyRoute::passThrough:
+        *pfEaten = FALSE;
+        if (!IsModifierOnly(vk) && handler_->hasPendingComposition()) {
+            if (runSession(pic, [&](TsfHost &h) { handler_->commitComposition(&h); })) {
+                handler_->afterEdit();
+                rememberTestedKey(vk, lParam, false);
+                how = 1;
+            } else {
+                *pfEaten = TRUE;   // 동기 세션을 못 얻으면 옛 방식(OnKeyDown 에서 확정)
+                how = 2;
+            }
+        }
+        break;
+    case haneul::KeyRoute::controller:
+        if (ProducesCharacter(vk, mods)) {
+            *pfEaten = TRUE;
+            break;
+        }
+        {
+            bool handled = false;
+            if (runControllerKey(pic, vk, lParam, mods, false, &handled)) {
+                rememberTestedKey(vk, lParam, handled);
+                *pfEaten = handled;
+                how = 3;
+            } else {
+                // 동기 세션을 못 얻으면: 조합 중이 아니면 키를 살리고(컨트롤러 상태 갱신은 포기), 조합 중이면 OnKeyDown 에서 확정한다.
+                *pfEaten = handler_->hasPendingComposition();
+                how = 4;
+            }
+        }
+        break;
+    }
+    HkDbg("TestKeyDown vk=%02X route=%d how=%d eaten=%d", vk, (int)route, how, (int)*pfEaten);
     return S_OK;
 }
 STDMETHODIMP TextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, WINBOOL *pfEaten) {
     if (!pfEaten) return E_INVALIDARG;
+    if (sameTestedKey((unsigned)wParam, lParam)) {   // OnTestKeyDown 에서 이미 처리한 키
+        *pfEaten = tested_.eaten;
+        tested_.valid = false;
+        HkDbg("KeyDown vk=%02X cached eaten=%d", (unsigned)wParam, (int)*pfEaten);
+        return S_OK;
+    }
+    tested_.valid = false;
     handleKeyDown(pic, wParam, lParam, pfEaten);
+    HkDbg("KeyDown vk=%02X eaten=%d", (unsigned)wParam, (int)*pfEaten);
     return S_OK;
+}
+
+bool TextService::runControllerKey(ITfContext *pic, unsigned vk, LPARAM lParam, const haneul::WinModifiers &mods,
+                                   bool insertIfUnhandled, bool *handled) {
+    *handled = false;
+    auto t = haneul::translateKey(vk, (lParam & (1 << 24)) != 0, mods);
+    if (!t) return true;
+    haneul::KeyEvent ev{t->keyCode, t->modifierFlags, t->characters, t->charactersIgnoringModifiers, NowSeconds()};
+    bool inserted = false;
+    bool ok = runSession(pic, [&](TsfHost &h) {
+        *handled = handler_->handle(ev, &h);
+        // 맥에서는 handle()=false 면 앱이 이 글자를 넣는다. 키를 이미 먹었으므로 같은 편집 세션에서 대신 넣는다.
+        if (!*handled && insertIfUnhandled && t->characters && !t->characters->empty())
+            inserted = h.insertAtSelection(*t->characters);
+    });
+    if (!ok) *handled = false;   // 동기 편집 세션을 못 얻음: 판정 없이 넘긴다
+    if (inserted) *handled = true;
+    handler_->afterEdit();
+    return ok;
 }
 
 void TextService::handleKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, WINBOOL *pfEaten) {
@@ -398,22 +532,15 @@ void TextService::handleKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, W
         return;
     }
     case haneul::KeyRoute::passThrough:
-        if (handler_->hasPendingComposition()) {
+        if (!IsModifierOnly(vk) && handler_->hasPendingComposition()) {
             runSession(pic, [&](TsfHost &h) { handler_->commitComposition(&h); });
             handler_->afterEdit();
         }
         return;
     case haneul::KeyRoute::controller: {
-        auto t = haneul::translateKey(vk, (lParam & (1 << 24)) != 0, mods);
-        if (!t) return;
-        haneul::KeyEvent ev{t->keyCode, t->modifierFlags, t->characters, t->charactersIgnoringModifiers, NowSeconds()};
         bool handled = false;
-        if (!runSession(pic, [&](TsfHost &h) { handled = handler_->handle(ev, &h); })) {
-            // 동기 편집 세션을 못 얻는 드문 경우: 판정 없이 키를 앱에 넘긴다.
-            handled = false;
-        }
+        runControllerKey(pic, vk, lParam, mods, ProducesCharacter(vk, mods), &handled);
         *pfEaten = handled;
-        handler_->afterEdit();
         return;
     }
     }
@@ -421,6 +548,7 @@ void TextService::handleKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, W
 
 STDMETHODIMP TextService::OnTestKeyUp(ITfContext *, WPARAM wParam, LPARAM, WINBOOL *pfEaten) {
     if (!pfEaten) return E_INVALIDARG;
+    if (tested_.valid && tested_.vk == (unsigned)wParam) tested_.valid = false;   // 키를 떼면 다음 누름은 새 키다
     *pfEaten = (wParam == VK_CAPITAL || wParam == VK_HANGUL);
     return S_OK;
 }
@@ -447,6 +575,7 @@ STDMETHODIMP TextService::OnKeyUp(ITfContext *pic, WPARAM wParam, LPARAM, WINBOO
     return S_OK;
 }
 STDMETHODIMP TextService::OnPreservedKey(ITfContext *, REFGUID, WINBOOL *pfEaten) {
+    HkDbg("PreservedKey");
     if (pfEaten) *pfEaten = FALSE;
     return S_OK;
 }
@@ -522,6 +651,7 @@ void TextService::clearAttribute(TfEditCookie ec, ITfContext *pic, ITfRange *ran
 }
 
 STDMETHODIMP TextService::OnCompositionTerminated(TfEditCookie, ITfComposition *) {
+    HkDbg("OnCompositionTerminated");
     // 앱이 조합을 끝냈다(클릭 등): 화면 글자는 앱이 이미 확정했다. 엔진은 다시 넣지 않고 상태만 정리한다(commitComposition).
     SafeRelease(composition_);
     SafeRelease(compositionContext_);

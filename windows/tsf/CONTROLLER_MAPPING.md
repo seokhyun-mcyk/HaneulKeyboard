@@ -4,7 +4,11 @@
 현재(2026-12-02) 제품 빌드(`build_tsf.ps1 -Engine engine`)는 `EngineAdapter.cpp` 가 InputController(HaneulInputController.swift 1:1) + KoreanComposer 를 TextService 뒤에 붙인다. `-Engine mini` 는 배관 점검용(MiniComposer)으로 남아 있다.
 
 ## TSF 기본 규칙
-- `OnTestKeyDown`에서 TRUE를 돌려야 `OnKeyDown`이 불린다. "확정 후 통과"는 Test에서 TRUE, `OnKeyDown`에서 확정한 뒤 `*pfEaten=FALSE`로 키를 앱에 넘긴다(구현됨).
+- `OnTestKeyDown`에서 TRUE를 돌려야 `OnKeyDown`이 불린다. **Test에서 TRUE를 돌려준 키는 `OnKeyDown`에서 FALSE를 돌려줘도 앱에 돌아가지 않는다**(IMM/CUAS 앱·WPF 에서 VK_PROCESSKEY 로 사라짐, 2026-12-02 실입력 확인: 설치본에서 숫자·Space·Enter·Backspace·방향키가 모두 사라졌다). 그래서(2026-12-02 수정):
+  - 글자를 내는 키(Ctrl·Alt·Win 없이 US 배열 글자가 있는 키, Space 포함): Test TRUE → `OnKeyDown` 에서 컨트롤러 실행, false 면 맥에서 앱이 넣던 그 글자를 TIP 가 같은 편집 세션에서 `InsertTextAtSelection` 으로 넣고 먹는다.
+  - 글자를 내지 않는 키(Enter·Tab·Esc·Backspace·Delete·방향키·Home/End·F키·Ctrl/Alt 조합): **Test 안에서** 동기 편집 세션(TF_ES_SYNC 가 Test 안에서도 된다 — CUAS 에서 확인)으로 컨트롤러를 돌리고(조합 확정·상태 갱신) 그 결과를 돌려준다. false 면 앱이 원래대로 처리한다. 같은 키의 `OnKeyDown`·재질문은 저장한 결과를 돌려준다(키·lParam·메시지 시각, 키를 떼면 지움). 동기 세션을 못 얻으면 조합 중일 때만 먹는다.
+  - 조합 중 통과 키(라우트 passThrough): Test 안에서 확정하고 FALSE. 수정 키 단독(Shift·Ctrl·Alt·Win)은 확정하지도 먹지도 않는다(전에는 Shift 를 누르는 순간 확정돼 `rkTek` → `가ㅆ다`).
+  - RichEdit(TSF 모드)은 Test 없이 `OnKeyDown` 만 부른다(실측). 이 경우 FALSE 는 앱이 처리한다.
 - 문서 읽기·쓰기는 편집 세션 안에서만. 키 처리 중에는 `TF_ES_SYNC|TF_ES_READWRITE`를 쓰고, 안 되면 ASYNCDONTCARE.
 - 커서·주변 글자 읽기(Swift `selectedRange`/`attributedSubstring`) = `ITfContext::GetSelection` + `ITfRange::ShiftStart`/`GetText`(같은 편집 세션 안).
 - 범위 교체(`insertText(_:replacementRange:)`) = 커서 앞으로 `ShiftStart(-n)` 한 범위에 `SetText`.
