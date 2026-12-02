@@ -20,6 +20,7 @@
 3. 문자열: 내부는 `std::u32string`(코드 포인트 = Swift Character로 취급). 이 엔진의 입력은 자판 글자·완성형 한글·자모·ASCII라 결합 문자가 없다. 경계에서 UTF-8/UTF-16 변환 헬퍼(`engine/Text.h`)를 쓴다. Swift `String.count`·`Character` 연산이 결합 문자에 기대는 곳이 있으면 주석으로 표시한다.
 4. Foundation 대체: `CharacterSet`·`lowercased()` 등은 ASCII/한글 범위에 맞춘 헬퍼로. `UserDefaults`는 쓰지 않는다(설정은 TSF 쪽에서 주입).
 5. 리소스: `Bundle.main` 대신 `ResourceLocator::setRoot(path)` 로 `Resources/IM` 폴더를 지정. 테스트는 저장소의 `Resources/IM` 을 쓴다.
+   - **web2 사본도 배포판에 싣는다.** macOS는 `/usr/share/dict/words`(web2, 공개 도메인)를 시스템에서 읽지만 Windows에는 없다. 맥 사본(2,493,885바이트, SHA-256 be41ad97963bf8dabedd5871d5d691596175269d540956b0f9965a885c2bbab9)을 설치 폴더에 함께 넣고 `EnglishDetector::systemWordsPath()` 에 그 경로를 넣어야 맥과 같은 변환 결과가 난다. 테스트는 `windows/tests/fixtures/web2_words.txt`(git 제외) 또는 환경 변수 `HANEUL_SYSTEM_WORDS` 를 쓴다.
 6. 원본이 `static let` 으로 한 번만 읽는 사전은 C++에서도 지연 초기화 싱글턴으로.
 7. 성능: 사전 조회는 해시셋. 키 입력 1회 처리에 1ms를 넘기지 않는다(TSF는 앱 UI 스레드에서 돈다).
 

@@ -14,13 +14,26 @@
 #include "../engine/KoreanDictionary.h"
 #include "../engine/EnglishDetector.h"
 #include "../engine/EnglishParticleSplitter.h"
+#include <algorithm>
+#include <climits>
+#include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <set>
 #include <sstream>
 #include <string>
+#include <tuple>
 #include <vector>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 
 namespace haneul::test {
 
@@ -171,5 +184,153 @@ inline FakeClient typeViaControllerWithPersonalDictionary(const Str& keys, const
 }
 /// Swift `typeWords(...).last ?? ""`
 inline Str lastOr(const std::vector<Str>& v, const Str& fallback = Str()) { return v.empty() ? fallback : v.back(); }
+
+// ---------- 파일·프로세스 (Swift FileManager·Process 대응) ----------
+/// 테스트 실행 파일 경로 (Swift CommandLine.arguments[0]). main 이 채운다.
+inline std::wstring& argv0() { static std::wstring v; return v; }
+/// Swift 원본의 "/usr/share/dict/words". Windows에는 없어서 main 이 맥에서 복사한 사본 경로를 넣는다(없으면 빈 값).
+inline Str& systemWordsFixture() { static Str v; return v; }
+inline bool fileExists(const Str& path) { return std::filesystem::exists(std::filesystem::path(toWide(path))); }
+inline bool writeText(const Str& path, const char* utf8) {               // try? "...".write(toFile:atomically:encoding:)
+    std::ofstream f(std::filesystem::path(toWide(path)), std::ios::binary); if (!f) return false; f << utf8; return true;
+}
+inline bool writeData(const Str& path, const Data& d) {
+    std::ofstream f(std::filesystem::path(toWide(path)), std::ios::binary); if (!f) return false;
+    f.write(reinterpret_cast<const char*>(d.data()), std::streamsize(d.size())); return true;
+}
+/// Swift NSTemporaryDirectory() — 끝에 구분자를 붙인다.
+inline Str temporaryDirectory() { auto p = std::filesystem::temp_directory_path().wstring(); if (!p.empty() && p.back() != L'\\' && p.back() != L'/') p += L'\\'; return fromWide(p); }
+inline long long processIdentifier() { return (long long)GetCurrentProcessId(); }
+/// Swift ArraySlice 출력(실패 라벨용) — ["a", "b"]
+inline Str desc(const std::vector<Str>& v, size_t n = SIZE_MAX) {
+    Str s = U"["; for (size_t i = 0; i < v.size() && i < n; ++i) { if (i) s += U", "; s += U"\"" + v[i] + U"\""; } return s + U"]";
+}
+inline std::vector<Str> sortedOf(const StrSet& s) { std::vector<Str> v(s.begin(), s.end()); std::sort(v.begin(), v.end()); return v; }
+
+/// Swift runDictionaryProbe: 같은 테스트 실행 파일을 `<flag> <path>`로 다시 띄워 표준 출력이 "true"인지 본다.
+inline bool runDictionaryProbe(const Str& wordlistPath, const Str& label, const Str& flag = U"--probe-kdict") {
+    SECURITY_ATTRIBUTES sa{sizeof(sa), nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) { ++failures(); std::printf("FAIL %s: probe launch failed: pipe\n", U8(label).c_str()); return false; }
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{}; si.cb = sizeof(si); si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = wr; si.hStdError = wr;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    std::wstring cmd = L"\"" + argv0() + L"\" " + toWide(flag) + L" \"" + toWide(wordlistPath) + L"\"";
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        CloseHandle(rd); CloseHandle(wr); ++failures();
+        std::printf("FAIL %s: probe launch failed: %lu\n", U8(label).c_str(), GetLastError()); return false;
+    }
+    CloseHandle(wr);
+    std::string out; char buf[4096]; DWORD n = 0;
+    while (ReadFile(rd, buf, sizeof(buf), &n, nullptr) && n > 0) out.append(buf, n);
+    CloseHandle(rd);
+    WaitForSingleObject(pi.hProcess, INFINITE);
+    DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hProcess); CloseHandle(pi.hThread);
+    Str output = trimmingWhitespacesAndNewlines(fromUtf8(out));
+    if (code != 0) { ++failures(); std::printf("FAIL %s: probe exit %lu, output=%s\n", U8(label).c_str(), code, U8(output).c_str()); return false; }
+    return output == U"true";
+}
+
+// ---------- Swift 표준 라이브러리 난수 (고정 시드 열을 맥과 같게 돌리기 위해 알고리즘까지 1:1) ----------
+/// ComposerTests.swift 588줄 SeededGenerator (SplitMix64)
+struct SeededGenerator {
+    uint64_t state;
+    uint64_t next() {
+        state += 0x9E3779B97F4A7C15ULL;
+        uint64_t z = state;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+    }
+    /// RandomNumberGenerator.next(upperBound:) — Lemire 곱셈 + 거부 (UInt64)
+    uint64_t nextUpperBound(uint64_t upperBound) {
+        uint64_t random = next();
+        unsigned __int128 m = (unsigned __int128)random * upperBound;
+        if ((uint64_t)m < upperBound) {
+            uint64_t t = (0 - upperBound) % upperBound;
+            while ((uint64_t)m < t) { random = next(); m = (unsigned __int128)random * upperBound; }
+        }
+        return (uint64_t)(m >> 64);
+    }
+    /// 같은 함수의 UInt32 판
+    uint32_t nextUpperBound32(uint32_t upperBound) {
+        uint32_t random = (uint32_t)next();
+        uint64_t m = (uint64_t)random * upperBound;
+        if ((uint32_t)m < upperBound) {
+            uint32_t t = (0u - upperBound) % upperBound;
+            while ((uint32_t)m < t) { random = (uint32_t)next(); m = (uint64_t)random * upperBound; }
+        }
+        return (uint32_t)(m >> 32);
+    }
+    long long intClosed(long long lo, long long hi) { return lo + (long long)nextUpperBound((uint64_t)(hi - lo) + 1); }   // Int.random(in: lo...hi)
+    uint32_t uint32Closed(uint32_t lo, uint32_t hi) { return lo + nextUpperBound32(hi - lo + 1); }                     // UInt32.random(in: lo...hi)
+    double unit() { return double(next() >> 11) * 0x1.0p-53; }                                                        // Double.random(in: 0..<1)
+    template <class T> const T& element(const std::vector<T>& v) { return v[size_t(nextUpperBound(uint64_t(v.size())))]; }   // randomElement
+};
+
+/// Swift String.debugDescription (실패 라벨용 근사)
+inline Str debugDesc(const Str& s) {
+    Str out = U"\"";
+    for (Char c : s) {
+        switch (c) {
+        case U'\n': out += U"\\n"; break; case U'\r': out += U"\\r"; break; case U'\t': out += U"\\t"; break;
+        case U'\0': out += U"\\0"; break; case U'"': out += U"\\\""; break; case U'\\': out += U"\\\\"; break;
+        default:
+            if (c < 0x20 || c == 0x7F) { char b[16]; std::snprintf(b, sizeof b, "\\u{%x}", unsigned(c)); out += fromUtf8(b); }
+            else out.push_back(c);
+        }
+    }
+    return out + U"\"";
+}
+inline Str repeating(const Str& s, long long n) { Str r; for (long long i = 0; i < n; ++i) r += s; return r; }
+
+// ---------- ComposerTests 본문 번역용 도우미 ----------
+/// Swift 문자열 보간("\(x)")의 값 표기
+inline Str toS(const Str& s) { return s; }
+inline Str toS(const char32_t* s) { return Str(s); }
+inline Str toS(Char c) { return Str(1, c); }
+inline Str toS(bool b) { return b ? U"true" : U"false"; }
+inline Str toS(int v) { return fromInt(v); }
+inline Str toS(long v) { return fromInt(v); }
+inline Str toS(long long v) { return fromInt(v); }
+inline Str toS(unsigned v) { return fromInt((long long)v); }
+inline Str toS(unsigned long v) { return fromInt((long long)v); }
+inline Str toS(unsigned long long v) { return fromInt((long long)v); }
+inline Str toS(double v) { char b[32]; std::snprintf(b, sizeof b, "%g", v); return fromUtf8(b); }
+inline Str toS(const std::vector<Str>& v) { return desc(v); }
+inline Str toS(const std::optional<Str>& v) { return v ? U"Optional(\"" + *v + U"\")" : Str(U"nil"); }
+/// Swift `x?.field ?? fallback` (x 는 optional, 한 번만 평가)
+#define OPTF(e, f, fb) ([&]() { auto&& _o = (e); return _o ? decltype(_o->f)(_o->f) : decltype(_o->f)(fb); }())
+/// Swift `word.prefix(1).uppercased() + word.dropFirst()`
+inline Str titleFirst(const Str& w) { return w.empty() ? w : uppercased(w.substr(0, 1)) + w.substr(1); }
+using KV = std::vector<std::pair<Str, Str>>;
+using KV3 = std::vector<std::tuple<Str, Str, Str>>;
+using KV4 = std::vector<std::tuple<Str, Str, Str, Str>>;
+inline void expect(const Str& actual, const char32_t* expected, const Str& label) { expect(actual, Str(expected), label); }
+
+// ---------- DictManifest (ComposerTests.swift 932~965줄) ----------
+struct DictManifestEntry {
+    Str name; Str role; long long minWords; Str sampleWord;
+    Str path() const { return U"Resources/IM/" + name + U".txt"; }
+};
+struct DictManifest {
+    static Str path() { return U"dictionary/dict_manifest.tsv"; }
+    static std::vector<DictManifestEntry> load() {
+        auto d = readFile(path()); if (!d) return {};
+        Str text = fromUtf8(std::string(d->begin(), d->end()));
+        std::vector<DictManifestEntry> entries;
+        for (auto& raw : split(text, U'\n')) {
+            Str line = trimmingWhitespaces(raw);
+            if (line.empty() || hasPrefix(line, U"#")) continue;
+            std::vector<Str> cols; for (auto& c : split(line, U'\t')) cols.push_back(trimmingWhitespaces(c));
+            if (cols.size() < 4) continue;
+            auto minWords = toInt(cols[2]); if (!minWords) continue;
+            entries.push_back({cols[0], cols[1], *minWords, cols[3]});
+        }
+        return entries;
+    }
+};
 
 } // namespace haneul::test

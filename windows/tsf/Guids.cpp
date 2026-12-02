@@ -3,6 +3,7 @@
 #include <initguid.h>
 #include <msctf.h>
 #include <ctfutb.h>
+#include <inputscope.h>   // GUID_PROP_INPUTSCOPE, IID_ITfInputScope (비밀번호 칸 판정)
 
 extern "C" {
 // 하늘키보드 고유값 — 바꾸면 이미 등록된 입력기와 어긋난다. 2026-12-02 생성.

@@ -51,11 +51,18 @@ BEGIN
 END
 "@ | Set-Content -Encoding ascii $rc
 
+$Shared = Join-Path $Repo 'windows\shared'
 $sources = @('Dll.cpp', 'Guids.cpp', 'TextService.cpp', 'LangBarButton.cpp') | ForEach-Object { Join-Path $Tsf $_ }
-if ($Engine -eq 'mini') { $sources += Join-Path $Tsf 'MiniComposer.cpp' } else { $sources += Join-Path $Tsf 'EngineAdapter.cpp' }
+$sources += Join-Path $Shared 'KeyTranslator.cpp'
+if ($Engine -eq 'mini') {
+    $sources += @('MiniComposer.cpp', 'MiniHandler.cpp') | ForEach-Object { Join-Path $Tsf $_ }
+} else {
+    $sources += Join-Path $Tsf 'EngineAdapter.cpp'
+    $sources += @('InputController.cpp', 'SlashEnglishSession.cpp', 'Settings.cpp') | ForEach-Object { Join-Path $Shared $_ }
+}
 
 $results = @()
-foreach ($t in @(@{arch = 'x64'; triple = 'x86_64-w64-mingw32'}, @{arch = 'x86'; triple = 'i686-w64-mingw32'})) {
+foreach ($t in @(@{arch = 'x64'; triple = 'x86_64-w64-mingw32'; eng = 'x86_64'}, @{arch = 'x86'; triple = 'i686-w64-mingw32'; eng = 'i686'})) {
     $dir = Join-Path $Out $t.arch
     New-Item -ItemType Directory -Force $dir | Out-Null
     $res = Join-Path $dir 'HaneulKeyboard.res.o'
@@ -63,10 +70,10 @@ foreach ($t in @(@{arch = 'x64'; triple = 'x86_64-w64-mingw32'}, @{arch = 'x86';
     if ($LASTEXITCODE) { throw "windres 실패 ($($t.arch))" }
     $dll = Join-Path $dir 'HaneulKeyboard.dll'
     $args = @('-std=c++20', '-O2', '-shared', '-DUNICODE', '-D_UNICODE', '-Wall', '-Wno-unused-parameter',
-        '-fno-exceptions', '-static', '-static-libgcc', '-static-libstdc++',
+        '-static', '-static-libgcc', '-static-libstdc++',
         "-I$Tsf") + $sources + @($res, (Join-Path $Tsf 'HaneulKeyboard.def'), '-o', $dll,
         '-Wl,--kill-at', '-lole32', '-loleaut32', '-luuid', '-ladvapi32', '-luser32', '-lgdi32')
-    if ($Engine -eq 'engine') { $args += @("-I$Repo\windows\engine", "-L$Repo\windows\build\engine\$($t.arch)", '-lhaneul_engine') }
+    if ($Engine -eq 'engine') { $args += @("-I$Repo\windows\engine", "-L$Repo\windows\build\engine\$($t.eng)", '-lhaneul_engine') }
     & "$Bin\$($t.triple)-clang++.exe" @args
     if ($LASTEXITCODE) { throw "컴파일 실패 ($($t.arch))" }
     & "$Bin\llvm-strip.exe" --strip-unneeded $dll

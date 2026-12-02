@@ -1,11 +1,16 @@
-// 하늘키보드 TSF 텍스트 서비스 (HaneulInputController.swift 의 Windows판 뼈대)
+// 하늘키보드 TSF 텍스트 서비스. 키 판정은 KeyHandler(InputController = HaneulInputController.swift 이식)가 하고,
+// 여기서는 Windows 쪽 일만 한다: 키 번역·경로(KeyTranslator), Caps Lock 짧게/길게, 영어 모드, 편집 세션, 조합·밑줄,
+// 비밀번호 칸 판정(InputScope), 언어 표시줄.
 #pragma once
 #include "Compat.h"
-#include "EngineBridge.h"
+#include "KeyHandler.h"
+#include "../shared/KeyTranslator.h"
+#include <functional>
 #include <memory>
 #include <string>
 
 class LangBarButton;
+class TsfHost;
 
 class TextService final : public ITfTextInputProcessorEx,
                           public ITfThreadMgrEventSink,
@@ -15,24 +20,20 @@ class TextService final : public ITfTextInputProcessorEx,
 public:
     TextService();
 
-    // IUnknown
     STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override;
     STDMETHODIMP_(ULONG) AddRef() override;
     STDMETHODIMP_(ULONG) Release() override;
 
-    // ITfTextInputProcessor(Ex)
     STDMETHODIMP Activate(ITfThreadMgr *ptim, TfClientId tid) override;
     STDMETHODIMP ActivateEx(ITfThreadMgr *ptim, TfClientId tid, DWORD dwFlags) override;
     STDMETHODIMP Deactivate() override;
 
-    // ITfThreadMgrEventSink
     STDMETHODIMP OnInitDocumentMgr(ITfDocumentMgr *) override { return S_OK; }
     STDMETHODIMP OnUninitDocumentMgr(ITfDocumentMgr *) override { return S_OK; }
     STDMETHODIMP OnSetFocus(ITfDocumentMgr *pdimFocus, ITfDocumentMgr *pdimPrevFocus) override;
     STDMETHODIMP OnPushContext(ITfContext *) override { return S_OK; }
     STDMETHODIMP OnPopContext(ITfContext *) override { return S_OK; }
 
-    // ITfKeyEventSink
     STDMETHODIMP OnSetFocus(WINBOOL fForeground) override;
     STDMETHODIMP OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, WINBOOL *pfEaten) override;
     STDMETHODIMP OnTestKeyUp(ITfContext *pic, WPARAM wParam, LPARAM lParam, WINBOOL *pfEaten) override;
@@ -40,31 +41,27 @@ public:
     STDMETHODIMP OnKeyUp(ITfContext *pic, WPARAM wParam, LPARAM lParam, WINBOOL *pfEaten) override;
     STDMETHODIMP OnPreservedKey(ITfContext *pic, REFGUID rguid, WINBOOL *pfEaten) override;
 
-    // ITfCompositionSink
     STDMETHODIMP OnCompositionTerminated(TfEditCookie ecWrite, ITfComposition *pComposition) override;
 
-    // ITfDisplayAttributeProvider
     STDMETHODIMP EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo **ppEnum) override;
     STDMETHODIMP GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo **ppInfo) override;
 
-    // 언어 표시줄 버튼이 부른다
     bool isEnglishMode() const { return englishMode_; }
+    bool isCapsLatched() const { return capsLatched_; }
     void toggleMode();
 
 private:
+    friend class TsfHost;
     ~TextService();
 
-    enum class KeyAction { Pass, Eat, CommitThenPass };
-    KeyAction classify(WPARAM vk) const;
-    void handleKey(ITfContext *pic, WPARAM vk, WINBOOL *pfEaten);
-    void commitPending(ITfContext *pic, bool convertEnglish);
-
-    // 엔진이 남긴 insert/marked 를 편집 세션 한 번에 문서에 반영한다.
-    struct Ops { std::u16string inserted; bool markedSet = false; std::u16string marked; };
-    void apply(ITfContext *pic, const Ops &ops);
-    HRESULT applyInSession(TfEditCookie ec, ITfContext *pic, const Ops &ops);
+    haneul::WinModifiers currentModifiers() const;
+    bool runSession(ITfContext *pic, const std::function<void(TsfHost &)> &fn);
+    void handleKeyDown(ITfContext *pic, WPARAM vk, LPARAM lParam, WINBOOL *pfEaten);
+    bool isPasswordField(TfEditCookie ec, ITfContext *pic);
     void setAttribute(TfEditCookie ec, ITfContext *pic, ITfRange *range);
+    void clearAttribute(TfEditCookie ec, ITfContext *pic, ITfRange *range);
     void endComposition(TfEditCookie ec);
+    void commitForFocusLoss();
 
     bool initLangBar();
     void uninitLangBar();
@@ -78,6 +75,9 @@ private:
     ITfContext *compositionContext_ = nullptr;
     TfGuidAtom inputAttrAtom_ = TF_INVALID_GUIDATOM;
     LangBarButton *langBar_ = nullptr;
-    std::unique_ptr<haneul::Engine> engine_;
+    std::unique_ptr<KeyHandler> handler_;
     bool englishMode_ = false;
+    bool capsLatched_ = false;
+    bool secureNow_ = false;            // 이번 편집 세션의 비밀번호 칸 판정(InputController::isSecureInputActive)
+    haneul::CapsLockGesture capsGesture_;
 };

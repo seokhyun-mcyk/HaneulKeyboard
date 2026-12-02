@@ -59,7 +59,7 @@ std::optional<Data> readFile(const std::wstring& path);
 std::optional<Data> readFile(const Str& path);
 std::wstring toWide(const Str& s);
 Str fromWide(const std::wstring& s);
-Str resourcePath(const Str& name, const Str& ext);   // ResourceLocator 루트 아래 name.ext (Bundle.main.path)
+std::optional<Str> resourcePath(const Str& name, const Str& ext);   // Bundle.main.path(forResource:ofType:) — 루트 미설정이거나 파일이 없으면 nullopt
 
 // ---- Any / plist / JSON ----
 struct AnyValue {

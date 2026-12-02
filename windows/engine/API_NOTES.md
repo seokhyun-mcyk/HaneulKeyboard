@@ -56,10 +56,11 @@ struct ComposerClient {
 - `digitRunAfterHostDelete` 는 조합 없을 때 Backspace에서 `resetEnglishContext` **전**에 부르고 결과를 `setSentDigits`로 되돌린다.
 - `PersonalDictionary` 는 UserDefaults 대신 TSF가 설정(레지스트리 등)에서 목록을 읽어 `PersonalDictionary(forceList, blockList)` 로 만든다.
 
-## 진행 상태 (엔진 담당, 2026-12-02)
-- 완료: `Text.h`(UTF-8/16/32 변환, ASCII 소문자, ResourceLocator), `KoreanComposer.h` 공개 API. 두 아키텍처 문법 확인.
-- 미완료: 엔진 .cpp 1:1 이식(약 4,500줄), 테스트 4개 이식(약 39만 자), `build_engine_tests.ps1`, 정적 라이브러리. 링크하면 아직 미정의 심볼이 난다.
-
+## 진행 상태 (엔진 담당, 2026-12-02 17:10)
+- **엔진 .cpp 전부 완료**(묶음 A·B·C). `build_engine_tests.ps1 -SkipTests` → `windows/build/engine/{x86_64,i686}/libhaneul_engine.a` 경고 없이 생성. 링크 시 `-lnormaliz` 필요.
+- 문자 성질·대소문자는 Windows 내장 `icu.dll`(u_hasBinaryProperty·u_strToLower 등)을 실행 시 불러 Swift(유니코드 속성)와 맞춘다. 없으면 Win32 API로 대체.
+- 정규화(NFC/NFD)는 `NormalizeString`(normaliz). KS X 1001 음절 판정은 맥에서 뽑은 비트맵 `KSX1001Table.h`(2350자).
+- 테스트(ComposerMainBody 제외, x86_64): **184,079 passed, 0 failed**.
 ---
 
 # 모듈 헤더 전체 (2026-12-02, 엔진 담당) — 테스트 이식 작업자용

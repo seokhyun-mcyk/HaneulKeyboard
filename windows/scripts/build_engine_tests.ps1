@@ -9,7 +9,7 @@ $env:PATH = "$bin;$env:PATH"
 $eng = Join-Path $repo 'windows\engine'
 $tst = Join-Path $repo 'windows\tests'
 $out = Join-Path $repo 'windows\build\engine'
-$flags = @('-std=c++20', '-O2', '-Wall', "-I$eng")
+$flags = @('-std=c++20', '-O2', '-Wall', '-Wno-unused-function', "-I$eng")
 $srcs = @(Get-ChildItem $eng -Filter *.cpp | % FullName)
 if (-not $srcs) { Write-Host '엔진 .cpp 가 아직 없다 (헤더만 있음).'; exit 2 }
 
@@ -34,7 +34,7 @@ if ($SkipTests) { exit 0 }
 $tsrcs = @(Get-ChildItem $tst -Filter *.cpp | % FullName)
 if (-not $tsrcs) { Write-Host '테스트 .cpp 가 아직 없다.'; exit 2 }
 $exe = Join-Path $out 'haneul_engine_tests.exe'
-& x86_64-w64-mingw32-clang++ @flags @tsrcs (Join-Path $out 'x86_64\libhaneul_engine.a') -o $exe
+& x86_64-w64-mingw32-clang++ @flags @tsrcs (Join-Path $out 'x86_64\libhaneul_engine.a') -lnormaliz -static -o $exe
 if ($LASTEXITCODE) { throw 'test link fail' }
 # 테스트는 저장소 Resources/IM 을 사전 위치로 쓴다(러너가 인자로 받는다).
 & $exe (Join-Path $repo 'Resources\IM')
