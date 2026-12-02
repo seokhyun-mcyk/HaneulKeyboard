@@ -1,0 +1,31 @@
+# 하늘키보드 Windows 이식 (windows-port 브랜치)
+
+목표: macOS 입력기(InputMethodKit, Swift)를 Windows TSF 입력기로 옮긴다. 엔진은 Swift 원본을 1:1로 C++20에 옮기고,
+원본 Swift 테스트도 같은 이름·같은 라벨로 옮겨 **맥 기준선 188,051 passed, 0 failed (커밋 6347080)** 와 같은 결과를 내야 한다.
+
+## 도구
+- 컴파일러: llvm-mingw 20261117 (clang 23, ucrt) `C:\Users\cinea\dev\tools\llvm-mingw-20261117-ucrt-x86_64\bin` — 설치 없이 동작. x86_64·i686 둘 다.
+- Visual Studio·CMake 없음. 빌드는 `windows/scripts/*.ps1`(clang++ 직접 호출).
+- 맥 기준선 재현: `ssh mac-studio` 에서 `scripts/run_ime_tests.sh` 의 swiftc 명령(테스트 4개 파일).
+
+## 폴더
+- `windows/engine/`  : IMESources·Shared 의 Foundation 전용 파일을 1:1 이식 (`X.swift` → `X.h` + `X.cpp`).
+- `windows/tests/`   : Tests/EnglishParticleTests, EnglishRulesTests, PhoneticTests, ComposerTests 를 1:1 이식. 러너는 `FAIL <label>` 줄과 마지막 `N passed, M failed` 를 원본과 같은 형식으로 출력.
+- `windows/tsf/`     : TSF 입력기 DLL (HaneulInputController.swift 의 Windows판), 등록·해제, 언어 표시줄.
+- `windows/scripts/` : 빌드·테스트·설치 스크립트.
+
+## 이식 규칙 (엔진)
+1. **동작을 바꾸지 않는다.** 구조·함수 이름·분기 순서를 Swift 원본 그대로 옮긴다. 개선·리팩터링 금지. 원본 주석의 날짜·이슈 번호 주석은 핵심만 남긴다.
+2. 이름: 타입 PascalCase, 함수·변수 camelCase 그대로. Swift `func f(_ a: T, client: C)` → C++ `f(a, client)`.
+3. 문자열: 내부는 `std::u32string`(코드 포인트 = Swift Character로 취급). 이 엔진의 입력은 자판 글자·완성형 한글·자모·ASCII라 결합 문자가 없다. 경계에서 UTF-8/UTF-16 변환 헬퍼(`engine/Text.h`)를 쓴다. Swift `String.count`·`Character` 연산이 결합 문자에 기대는 곳이 있으면 주석으로 표시한다.
+4. Foundation 대체: `CharacterSet`·`lowercased()` 등은 ASCII/한글 범위에 맞춘 헬퍼로. `UserDefaults`는 쓰지 않는다(설정은 TSF 쪽에서 주입).
+5. 리소스: `Bundle.main` 대신 `ResourceLocator::setRoot(path)` 로 `Resources/IM` 폴더를 지정. 테스트는 저장소의 `Resources/IM` 을 쓴다.
+6. 원본이 `static let` 으로 한 번만 읽는 사전은 C++에서도 지연 초기화 싱글턴으로.
+7. 성능: 사전 조회는 해시셋. 키 입력 1회 처리에 1ms를 넘기지 않는다(TSF는 앱 UI 스레드에서 돈다).
+
+## 이식 규칙 (TSF)
+- COM 입력기 DLL, x64 + x86 두 벌. CLSID·프로필 GUID는 `windows/tsf/Guids.h` 한 곳에.
+- 키 처리는 `ITfKeyEventSink`, 조합 표시는 `ITfComposition` + 표시 속성(회색 밑줄), 확정은 `ITfRange::SetText`.
+- 엔진의 `ComposerClient`(insertText / setMarkedText)를 TSF 편집 세션으로 구현한다.
+- Caps Lock 한/영 전환, Shift+Space 되돌리기, 슬래시 영어는 HaneulInputController.swift 의 판정을 그대로 옮긴다.
+- 등록은 관리자 권한이 필요하다(regsvr32). 개발 중에는 등록하지 않고 빌드·정적 점검까지만 한다.
