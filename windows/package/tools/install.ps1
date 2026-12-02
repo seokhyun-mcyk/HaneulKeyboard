@@ -1,6 +1,6 @@
 # 하늘키보드 Windows 설치 (배포 꾸러미용). 설치.cmd 가 부른다.
 # 1) 관리자 권한으로 Program Files 에 복사 + 등록  2) 현재 사용자 키보드 목록에 하늘키보드 추가 + 기본 입력기로 지정(MS 입력기는 남김)
-param([switch]$Elevated)
+param([switch]$Elevated, [switch]$Quiet)   # -Quiet: 확인 창 없이 결과를 글로 출력(Aside 등 에이전트가 대신 설치할 때)
 $ErrorActionPreference = 'Stop'
 $Pkg  = (Resolve-Path "$PSScriptRoot\..").Path
 $Clsid = '{1B12CFF2-5C06-4FCA-B4E7-BB6DF17153AA}'
@@ -37,19 +37,20 @@ if ($Elevated) {
 Remove-Item $Log -ErrorAction SilentlyContinue
 Get-ChildItem $Pkg -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
 Add-Type -AssemblyName System.Windows.Forms
+function Msg($a, $b) { if ($a -is [array]) { $text = [string]$a[0]; $title = [string]$a[1] } else { $text = [string]$a; $title = [string]$b }; if ($Quiet) { Write-Output ("[" + $title + "] " + ($text -replace "`r?`n", " ")) } else { [Windows.Forms.MessageBox]::Show($text, $title) | Out-Null } }
 if (-not [Environment]::Is64BitOperatingSystem) {
-    [Windows.Forms.MessageBox]::Show('64비트 Windows 에서만 설치할 수 있어요.', '하늘키보드') | Out-Null; exit 1
+    Msg '64비트 Windows 에서만 설치할 수 있어요.', '하늘키보드'; exit 1
 }
-[Windows.Forms.MessageBox]::Show("하늘키보드를 설치할게요.`n`n다음에 뜨는 '이 앱이 디바이스를 변경할 수 있도록 허용하시겠어요?' 창에서 [예]를 눌러 주세요.", '하늘키보드 설치') | Out-Null
+Msg "하늘키보드를 설치할게요.`n`n다음에 뜨는 '이 앱이 디바이스를 변경할 수 있도록 허용하시겠어요?' 창에서 [예]를 눌러 주세요.", '하늘키보드 설치'
 try {
     $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden `
         -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Elevated'
 } catch {
-    [Windows.Forms.MessageBox]::Show('관리자 승인이 취소돼서 설치하지 않았어요. 다시 설치.cmd 를 실행해 주세요.', '하늘키보드') | Out-Null; exit 1
+    Msg '관리자 승인이 취소돼서 설치하지 않았어요. 다시 설치.cmd 를 실행해 주세요.', '하늘키보드'; exit 1
 }
 if ($p.ExitCode -ne 0) {
     $detail = if (Test-Path $Log) { Get-Content $Log -Raw } else { '' }
-    [Windows.Forms.MessageBox]::Show("설치 중 문제가 생겼어요.`n`n$detail", '하늘키보드') | Out-Null; exit 1
+    Msg "설치 중 문제가 생겼어요.`n`n$detail", '하늘키보드'; exit 1
 }
 # 키보드 목록: 한국어에 하늘키보드를 맨 앞에 추가(기존 MS 입력기는 남겨 둠), 기본 입력기로 지정
 $list = Get-WinUserLanguageList
@@ -59,5 +60,5 @@ if ($ko.InputMethodTips -contains $Tip) { $ko.InputMethodTips.Remove($Tip) | Out
 $ko.InputMethodTips.Insert(0, $Tip)
 Set-WinUserLanguageList $list -Force -WarningAction SilentlyContinue
 Set-WinDefaultInputMethodOverride -InputTip $Tip
-[Windows.Forms.MessageBox]::Show("설치가 끝났어요!`n`n• 지금부터 새로 여는 프로그램은 하늘키보드로 시작해요.`n• 이미 열려 있던 프로그램은 로그아웃하거나 재시작한 뒤부터 적용돼요.`n• 한/영 전환: Caps Lock (길게 누르면 대문자)`n• 다른 입력기로 바꾸기: Win + Space", '하늘키보드 설치 완료') | Out-Null
+Msg "설치가 끝났어요!`n`n• 지금부터 새로 여는 프로그램은 하늘키보드로 시작해요.`n• 이미 열려 있던 프로그램은 로그아웃하거나 재시작한 뒤부터 적용돼요.`n• 한/영 전환: Caps Lock (길게 누르면 대문자)`n• 다른 입력기로 바꾸기: Win + Space", '하늘키보드 설치 완료'
 exit 0
