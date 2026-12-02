@@ -201,6 +201,7 @@ public:
         std::u16string t = haneul::toUtf16(text);
         r->SetText(ec_, 0, reinterpret_cast<const WCHAR *>(t.c_str()), (LONG)t.size());
         s_.setAttribute(ec_, pic_, r);
+        s_.keepCuasComposition(ec_, pic_, r);
         NSRange e = extent(r);
         if (e.location != kNotFound) setCaret(e.location + selectionRange.location, selectionRange.length);
         else collapseToEnd(r);
@@ -472,12 +473,19 @@ STDMETHODIMP TextService::OnTestKeyDown(ITfContext *pic, WPARAM wParam, LPARAM l
         }
         break;
     }
-    HkDbg("TestKeyDown vk=%02X route=%d how=%d eaten=%d", vk, (int)route, how, (int)*pfEaten);
+    HkDbg("TestKeyDown vk=%02X lp=%08lX t=%ld route=%d how=%d eaten=%d", vk, (unsigned long)lParam, (long)GetMessageTime(), (int)route, how, (int)*pfEaten);
     return S_OK;
 }
 STDMETHODIMP TextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lParam, WINBOOL *pfEaten) {
     if (!pfEaten) return E_INVALIDARG;
-    if (sameTestedKey((unsigned)wParam, lParam)) {   // OnTestKeyDown 에서 이미 처리한 키
+    // OnTestKeyDown 에서 이미 처리한 키. 먹는다고 답한 키(eaten)는 바로 이 OnKeyDown 이 뒤따르므로 키·lParam 만 본다:
+    // CUAS(일반 Win32 앱)는 OnTestKeyDown 을 키 메시지를 꺼내기 전(ImmProcessKey)에 불러 그때 GetMessageTime() 이 앞 메시지
+    // 시각이고, OnKeyDown(ImeToAsciiEx)에서는 이 키의 시각이라 시각까지 비교하면 같은 키를 두 번 처리했다
+    // (조합 중 Backspace 가 두 번 지워져 `rkr`+BS → `ㄱ`, 2026-12-02). CUAS 는 OnKeyDown 의 lParam 반복 횟수(하위 16비트)를
+    // 0 으로 넘기므로 스캔 코드·플래그(상위 16비트)만 비교한다. 키를 떼면(OnTestKeyUp) 지운다.
+    if ((tested_.valid && tested_.eaten && tested_.vk == (unsigned)wParam &&
+         (tested_.lParam & 0xFFFF0000) == (lParam & 0xFFFF0000)) ||
+        sameTestedKey((unsigned)wParam, lParam)) {
         *pfEaten = tested_.eaten;
         tested_.valid = false;
         HkDbg("KeyDown vk=%02X cached eaten=%d", (unsigned)wParam, (int)*pfEaten);
@@ -485,7 +493,7 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext *pic, WPARAM wParam, LPARAM lPara
     }
     tested_.valid = false;
     handleKeyDown(pic, wParam, lParam, pfEaten);
-    HkDbg("KeyDown vk=%02X eaten=%d", (unsigned)wParam, (int)*pfEaten);
+    HkDbg("KeyDown vk=%02X lp=%08lX t=%ld eaten=%d", (unsigned)wParam, (unsigned long)lParam, (long)GetMessageTime(), (int)*pfEaten);
     return S_OK;
 }
 
@@ -642,6 +650,33 @@ void TextService::setAttribute(TfEditCookie ec, ITfContext *pic, ITfRange *range
     VARIANT v; VariantInit(&v);
     v.vt = VT_I4;
     v.lVal = (LONG)inputAttrAtom_;
+    prop->SetValue(ec, range, &v);
+    prop->Release();
+}
+// 일반 Win32 앱(IMM32 → CUAS)의 한국어 조합 유지 (2026-12-02).
+// CUAS 는 활성 입력기 언어가 한국어(0x12)면 편집이 끝날 때마다(CTextEventSinkCallBack::TextEventSinkCallback) 조합을 이렇게 본다
+// (msctf.dll 공개 심볼 + 디스어셈블로 확인, Windows 11 2026-12 빌드):
+//   조합 글자의 GUID_PROP_TEXTOWNER(값 = TfClientId) 가 상수 2 이거나(의미는 비공개 — 추정: CUAS 자신, 즉 앱이 IMM 으로
+//   넣은 조합), 한자·재변환 중이거나,
+//   선택이 한 글자 interim(fInterimChar) 이면 조합을 유지하고, 아니면 곧바로 조합 완료 편집 세션을 걸어
+//   (CEditSessionCompositionComplete → ITfCompositionSink::OnCompositionTerminated) 키마다 낱자가 확정된다.
+// MS 한글 입력기는 한 음절 interim 이라 괜찮지만, 하늘키보드는 맥처럼 단어 전체를 조합으로 들고 있다가 경계에서
+// 영어로 바꾸므로(`ㅗㅐㅈ`+Space → `how`) interim 을 쓸 수 없다: interim 앞 글자는 매번 결과로 앱에 보내져
+// 중복되고(`안안안녕`), interim 은 한 글자 범위만 허용된다(E_INVALIDARG). 그래서 CUAS 문맥(TS_SS_TRANSITORY)에서만
+// 조합 범위의 TEXTOWNER 를 CUAS 값(2)으로 표시해 일본어·중국어처럼 여러 글자 조합(GCS_COMPSTR)으로 다루게 한다.
+// 앱 화면에는 조합 창(밑줄)이 커서 자리에 단어 전체를 보이고, 확정 때 GCS_RESULTSTR 로 한 번에 들어간다.
+// TSF 앱(TS_SS_TRANSITORY 아님)은 건드리지 않는다. 2 는 msctf.dll 의 비공개 값이라 Windows 가 바꾸면 이 줄은 효과가 없어지고
+// 예전처럼 키마다 확정될 뿐이다(오동작은 없음).
+void TextService::keepCuasComposition(TfEditCookie ec, ITfContext *pic, ITfRange *range) {
+    static const GUID kPropTextOwner = {0xf1e2d520, 0x0969, 0x11d3, {0x8d, 0xf0, 0x00, 0x10, 0x5a, 0x27, 0x99, 0xb5}};
+    static const LONG kCuasTextOwner = 2;
+    TF_STATUS st{};
+    if (FAILED(pic->GetStatus(&st)) || !(st.dwStaticFlags & TF_SS_TRANSITORY)) return;
+    ITfProperty *prop = nullptr;
+    if (FAILED(pic->GetProperty(kPropTextOwner, &prop)) || !prop) return;
+    VARIANT v; VariantInit(&v);
+    v.vt = VT_I4;
+    v.lVal = kCuasTextOwner;
     prop->SetValue(ec, range, &v);
     prop->Release();
 }

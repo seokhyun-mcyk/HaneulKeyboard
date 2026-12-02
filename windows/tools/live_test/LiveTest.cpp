@@ -4,9 +4,12 @@
 // 사용: LiveTest.exe <결과파일> [ctf|imm]
 //   ctf : RichEdit 에 SES_USECTF 를 켜서 TSF 문서로 동작(TSF 인식 앱)
 //   imm : RichEdit 기본(IMM32 → CUAS 경유, 일반 Win32 앱과 같은 경로)
+//   edit: 기본 EDIT(IMM32 → CUAS). 확정 전 조합은 IMM 조합 문자열을 커서 자리에 끼워 비교한다.
+//   raw : 입력기 없이 키 도착만 기록
 #include <windows.h>
 #include <richedit.h>
 #include <msctf.h>
+#include <imm.h>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -159,11 +162,33 @@ static bool TypeKeys(const std::string &keys) {
     return !g_aborted;
 }
 
+// edit 모드(IMM32 → CUAS): 확정 전 조합은 EDIT 글자에 없고 IMM 조합 창(커서 자리, 밑줄)에만 보인다.
+// 화면에 보이는 그대로 비교하려고 조합 문자열(GCS_COMPSTR)을 커서(선택) 자리에 끼운다.
+static bool g_plainEdit = false;
+static std::wstring PendingComposition() {
+    HIMC ic = ImmGetContext(g_edit);
+    if (!ic) return L"";
+    std::wstring s;
+    LONG bytes = ImmGetCompositionStringW(ic, GCS_COMPSTR, nullptr, 0);
+    if (bytes > 0) {
+        s.resize((size_t)bytes / sizeof(wchar_t));
+        ImmGetCompositionStringW(ic, GCS_COMPSTR, &s[0], (DWORD)bytes);
+    }
+    ImmReleaseContext(g_edit, ic);
+    return s;
+}
+
 static std::wstring EditText() {
     int n = GetWindowTextLengthW(g_edit);
     std::wstring w(n + 1, L'\0');
     GetWindowTextW(g_edit, &w[0], n + 1);
     w.resize(wcslen(w.c_str()));
+    if (g_plainEdit) {
+        std::wstring comp = PendingComposition();
+        DWORD s = 0, e = 0;
+        SendMessageW(g_edit, EM_GETSEL, (WPARAM)&s, (LPARAM)&e);
+        if (!comp.empty() && s <= e && e <= w.size()) w.replace(s, e - s, comp);
+    }
     std::wstring r;
     for (size_t i = 0; i < w.size(); ++i) {
         if (w[i] == L'\r') {
@@ -183,7 +208,22 @@ static void ResetField() {
     Pump(120);
 }
 
-static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+// 진단: %TEMP%\haneul_debug.on 이 있으면 EDIT 가 받는 IME 메시지(WM_IME_*, WM_CHAR)를 입력기 기록과 같은 파일·시각으로 남긴다.
+static WNDPROC g_editOrig;
+static LRESULT CALLBACK EditTrace(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if ((m >= WM_IME_STARTCOMPOSITION && m <= WM_IME_COMPOSITION) || (m >= WM_IME_SETCONTEXT && m <= WM_IME_KEYUP) || m == WM_CHAR) {
+        wchar_t tmp[MAX_PATH];
+        GetTempPathW(MAX_PATH, tmp);
+        if (GetFileAttributesW((std::wstring(tmp) + L"haneul_debug.on").c_str()) != INVALID_FILE_ATTRIBUTES) {
+            FILE *fp = _wfopen((std::wstring(tmp) + L"haneul_debug.log").c_str(), L"a");
+            if (fp) {
+                fprintf(fp, "%llu   APP msg=%04X w=%llX l=%llX\n", (unsigned long long)GetTickCount64(), m, (unsigned long long)w, (unsigned long long)l);
+                fclose(fp);
+            }
+        }
+    }
+    return CallWindowProcW(g_editOrig, h, m, w, l);
+}static LRESULT CALLBACK WndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_DESTROY) { PostQuitMessage(0); return 0; }
     return DefWindowProcW(h, m, w, l);
 }
@@ -212,6 +252,7 @@ int wmain(int argc, wchar_t **argv) {
     if (!g_out) return 3;
     const bool raw = argc >= 3 && wcscmp(argv[2], L"raw") == 0;
     const bool plainEdit = argc >= 3 && wcscmp(argv[2], L"edit") == 0;
+    g_plainEdit = plainEdit;
     const bool ctf = !raw && !plainEdit && (argc < 3 || wcscmp(argv[2], L"imm") != 0);
     g_trace = raw;
     g_postP = argc >= 4 && wcscmp(argv[3], L"postp") == 0;
@@ -232,6 +273,7 @@ int wmain(int argc, wchar_t **argv) {
                              10, 10, 600, 200, g_main, (HMENU)1, hi, nullptr);
     g_button = CreateWindowExW(0, L"BUTTON", L"reset", WS_CHILD | WS_VISIBLE, 10, 220, 80, 26, g_main, (HMENU)2, hi, nullptr);
     if (ctf) SendMessageW(g_edit, EM_SETEDITSTYLE, SES_USECTF, SES_USECTF);
+    g_editOrig = (WNDPROC)SetWindowLongPtrW(g_edit, GWLP_WNDPROC, (LONG_PTR)EditTrace);
     ShowWindow(g_main, SW_SHOWNORMAL);
     UpdateWindow(g_main);
     Pump(200);
@@ -252,6 +294,9 @@ int wmain(int argc, wchar_t **argv) {
     struct Case { const char *name; const char *keys; const wchar_t *expect; };
     const Case cases[] = {
         {"annyeong", "dkssudgktpdy ", L"안녕하세요 "},
+        {"annyeong_short", "dkssud ", L"안녕 "},
+        {"hangul", "gksrmf ", L"한글 "},
+        {"hangul_pending", "gksrmf", L"한글"},
         {"apple_ko", "apple ", L"apple "},
         {"how_are_you", "how are you ", L"how are you "},
         {"10kg", "10kg ", L"10kg "},

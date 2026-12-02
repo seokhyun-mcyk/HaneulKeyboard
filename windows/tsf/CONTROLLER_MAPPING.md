@@ -6,7 +6,7 @@
 ## TSF 기본 규칙
 - `OnTestKeyDown`에서 TRUE를 돌려야 `OnKeyDown`이 불린다. **Test에서 TRUE를 돌려준 키는 `OnKeyDown`에서 FALSE를 돌려줘도 앱에 돌아가지 않는다**(IMM/CUAS 앱·WPF 에서 VK_PROCESSKEY 로 사라짐, 2026-12-02 실입력 확인: 설치본에서 숫자·Space·Enter·Backspace·방향키가 모두 사라졌다). 그래서(2026-12-02 수정):
   - 글자를 내는 키(Ctrl·Alt·Win 없이 US 배열 글자가 있는 키, Space 포함): Test TRUE → `OnKeyDown` 에서 컨트롤러 실행, false 면 맥에서 앱이 넣던 그 글자를 TIP 가 같은 편집 세션에서 `InsertTextAtSelection` 으로 넣고 먹는다.
-  - 글자를 내지 않는 키(Enter·Tab·Esc·Backspace·Delete·방향키·Home/End·F키·Ctrl/Alt 조합): **Test 안에서** 동기 편집 세션(TF_ES_SYNC 가 Test 안에서도 된다 — CUAS 에서 확인)으로 컨트롤러를 돌리고(조합 확정·상태 갱신) 그 결과를 돌려준다. false 면 앱이 원래대로 처리한다. 같은 키의 `OnKeyDown`·재질문은 저장한 결과를 돌려준다(키·lParam·메시지 시각, 키를 떼면 지움). 동기 세션을 못 얻으면 조합 중일 때만 먹는다.
+  - 글자를 내지 않는 키(Enter·Tab·Esc·Backspace·Delete·방향키·Home/End·F키·Ctrl/Alt 조합): **Test 안에서** 동기 편집 세션(TF_ES_SYNC 가 Test 안에서도 된다 — CUAS 에서 확인)으로 컨트롤러를 돌리고(조합 확정·상태 갱신) 그 결과를 돌려준다. false 면 앱이 원래대로 처리한다. 같은 키의 `OnKeyDown`·재질문은 저장한 결과를 돌려준다(키·lParam·메시지 시각, 키를 떼면 지움. 먹은 키의 `OnKeyDown` 은 키 + lParam 상위 16비트만 본다 — CUAS 는 Test 를 키를 꺼내기 전에 불러 메시지 시각과 반복 횟수가 다르다, 2026-12-02). 동기 세션을 못 얻으면 조합 중일 때만 먹는다.
   - 조합 중 통과 키(라우트 passThrough): Test 안에서 확정하고 FALSE. 수정 키 단독(Shift·Ctrl·Alt·Win)은 확정하지도 먹지도 않는다(전에는 Shift 를 누르는 순간 확정돼 `rkTek` → `가ㅆ다`).
   - RichEdit(TSF 모드)은 Test 없이 `OnKeyDown` 만 부른다(실측). 이 경우 FALSE 는 앱이 처리한다.
 - 문서 읽기·쓰기는 편집 세션 안에서만. 키 처리 중에는 `TF_ES_SYNC|TF_ES_READWRITE`를 쓰고, 안 되면 ASYNCDONTCARE.
@@ -31,7 +31,7 @@
 | 조사 미리보기 (`togglePendingParticlePreview`) | `github에` 등 | 변환 단축키 갈래 안에서 그대로 호출 | 2단계 |
 | 외부 영어 문맥 (`prepareExternalEnglishContext`) | 커서 앞 영어 단어를 읽어 이어 쓰기 판정 | 첫 키에서 편집 세션으로 커서 앞 최대 N글자 읽기 → `beginExternalEnglishContext` | 구현(InputController 본문) |
 | 앱별 끄기 (`disabledAppBundleIDs`) | 앱마다 자동 변환 끄기 | 프로세스 실행 파일 이름(`GetModuleFileName(nullptr)`)으로 대조 | 구현: `bundleIdentifier()` = 실행 파일 이름(소문자). 설정 키는 맥과 같음 |
-| 조합 밑줄 | 회색 밑줄 | `ITfDisplayAttributeProvider` + `GUID_PROP_ATTRIBUTE` (회색 실선) | 구현 |
+| 조합 밑줄 | 회색 밑줄 | `ITfDisplayAttributeProvider` + `GUID_PROP_ATTRIBUTE` (회색 실선). CUAS(일반 Win32 앱)에서는 조합 범위 TEXTOWNER=2 로 여러 글자 조합 유지(`keepCuasComposition`, PORTING.md 실입력 시험 절) | 구현 |
 | 메뉴바 아이콘 | 한/영 상태 | `ITfLangBarItemButton` (작업 표시줄 입력 표시기, "가"/"A") | 구현 |
 
 ## 1단계에서 확인한 것 (등록 없이)

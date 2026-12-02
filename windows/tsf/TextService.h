@@ -63,6 +63,7 @@ private:
     void rememberTestedKey(unsigned vk, LPARAM lParam, bool eaten);
     bool isPasswordField(TfEditCookie ec, ITfContext *pic);
     void setAttribute(TfEditCookie ec, ITfContext *pic, ITfRange *range);
+    void keepCuasComposition(TfEditCookie ec, ITfContext *pic, ITfRange *range);
     void clearAttribute(TfEditCookie ec, ITfContext *pic, ITfRange *range);
     void endComposition(TfEditCookie ec);
     void commitForFocusLoss();

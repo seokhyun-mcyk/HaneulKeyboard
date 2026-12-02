@@ -11,7 +11,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $Llvm = (Get-ChildItem -Directory 'C:\Users\cinea\dev\tools\llvm-mingw-*-ucrt-x86_64' | Select-Object -First 1).FullName
 $exe = Join-Path $Out 'LiveTest.exe'
 & "$Llvm\bin\x86_64-w64-mingw32-clang++.exe" -std=c++20 -O1 -municode -mwindows -static -DUNICODE -D_UNICODE `
-    (Join-Path $PSScriptRoot 'LiveTest.cpp') -o $exe -lole32 -loleaut32 -luuid -luser32
+    (Join-Path $PSScriptRoot 'LiveTest.cpp') -o $exe -lole32 -loleaut32 -luuid -luser32 -limm32
 if ($LASTEXITCODE) { throw 'LiveTest 빌드 실패' }
 
 $devDir = Join-Path $Repo 'windows\build\devdll'
