@@ -66,6 +66,7 @@ public:
 class TsfHost final : public haneul::TextInputClient {
 public:
     TsfHost(TextService &s, TfEditCookie ec, ITfContext *pic) : s_(s), ec_(ec), pic_(pic) {}
+    const void *identity() const override { return pic_; }   // 같은 입력칸(ITfContext)이면 같은 문서
 
     NSRange selectedRange() override {
         TF_SELECTION sel{};

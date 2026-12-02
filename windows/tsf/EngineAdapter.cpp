@@ -8,6 +8,7 @@
 #include "../shared/InputController.h"
 #include "../shared/Settings.h"
 #include <windows.h>
+#include <thread>
 
 namespace {
 using namespace haneul;
@@ -55,6 +56,9 @@ public:
         // 맥은 /usr/share/dict/words(web2)도 쓴다. Windows 에는 없으므로 사본이 있으면 쓴다(없으면 맥보다 영어 단어가 적다).
         if (auto words = locateSystemWords(moduleDir)) EnglishDetector::systemWordsPath() = fromWide(*words);
         else EnglishDetector::systemWordsPath().reset();
+        // 첫 영어 판정 때 사전을 읽느라 키 하나가 ~24ms 걸린다(2026-12-02 측정). 켜질 때 뒤에서 미리 읽어 둔다.
+        // 사전들은 함수 안 static 이라 초기화가 스레드 안전하다.
+        std::thread([] { KoreanDictionary::preload(); EnglishDetector::preload(); }).detach();
     }
     void activate(TextInputClient* host) override { controller_.activateServer(host); }
     void deactivate(TextInputClient* host) override { controller_.deactivateServer(host); }

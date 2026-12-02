@@ -5,7 +5,7 @@
 //    windows/tests/fixtures/web2_words.txt(맥에서 복사한 사본)가 있으면 그것을 EnglishDetector::systemWordsPath() 로 쓴다.
 //    없으면 web2 전용 낱말 판정이 맥과 달라 실패가 날 수 있다(ENGINE_SUSPECTS.md 참고).
 //  - 원본 main 의 인라인 본문(1083~3423줄)과 ComposerTests.swift 안의 run* 함수는 ComposerTests.cpp 로 옮기는 중이다.
-//    아직 옮기지 않은 것은 ComposerTestsPending.cpp 의 빈 함수가 대신하고 "PENDING <이름>" 을 찍는다.
+//    아직 옮기지 않은 것은 ComposerMainBody.cpp 의 빈 함수가 대신하고 "PENDING <이름>" 을 찍는다.
 #include "TestSupport.h"
 #include "ComposerTestsDecls.h"
 #include <cstdlib>

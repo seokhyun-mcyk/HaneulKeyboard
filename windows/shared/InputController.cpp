@@ -54,7 +54,7 @@ void InputController::activateServer(TextInputClient* sender) {
     caretAnchor.reset();
     slashEnglish.reset();
     externalContextPending = true;
-    slashClient = sender;
+    slashClient = clientIdentity(sender);
     // OrphanWatcher(맥 메인 앱 삭제 감시)는 Windows 에 없다.
     {
         auto v = defaults().object(U"haneul.autoEnglishEnabled");
@@ -89,7 +89,7 @@ void InputController::commitComposition(TextInputClient* sender) {
     caretAnchor.reset();
     slashEnglish.reset();
     externalContextPending = true;
-    slashClient = sender;
+    slashClient = clientIdentity(sender);
     if (!sender) return;
     IMKComposerClient cc(sender);
     composer.commit(cc);
@@ -114,12 +114,12 @@ bool InputController::handle(const KeyEvent& event, TextInputClient* sender) {
 
     IMKComposerClient composerClient(client);
 
-    if (slashClient != static_cast<const void*>(sender)) {
+    if (slashClient != clientIdentity(sender)) {
         sessionGeneration += 1;
         deferredManualToggle.reset();
         deferredPairToggle.reset();
         slashEnglish.reset();
-        slashClient = sender;
+        slashClient = clientIdentity(sender);
         composer.resetEnglishContext();
         externalContextPending = true;
         caretAnchor.reset();

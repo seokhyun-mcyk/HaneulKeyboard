@@ -7,7 +7,7 @@ void runEnglishRulesTests();
 void runEnglishTableTests();
 void runEnglishDictReview1112Tests();
 void runPhoneticTests();
-// ComposerTests.swift 안의 함수 (ComposerTests.cpp 로 이식 중 — 안 된 것은 ComposerTestsPending.cpp)
+// ComposerTests.swift 안의 함수 (ComposerTests.cpp 로 이식 중 — 안 된 것은 ComposerMainBody.cpp)
 void runSparkRegistrationTests();      // 211줄
 void runDict106Tests();                // 247줄
 void runInputCoreReviewTests();        // 307줄

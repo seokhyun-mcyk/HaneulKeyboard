@@ -1,7 +1,7 @@
-﻿# 하늘키보드 Windows: 이식한 엔진 테스트(windows/tests)를 빌드해 저장소 루트에서 실행한다 (테스트 담당 작성).
+# 하늘키보드 Windows: 이식한 엔진 테스트(windows/tests)를 빌드해 저장소 루트에서 실행한다 (테스트 담당 작성).
 # 사용: pwsh windows/scripts/run_tests.ps1 [-Arch x86_64|i686] [-NoBuildEngine]
 # 기준선: 맥 scripts/run_ime_tests.sh = "188051 passed, 0 failed" (커밋 6347080). 마지막 줄을 그것과 대조한다.
-# 아직 옮기지 않은 ComposerTests 함수는 "PENDING <이름>" 을 찍는다(그만큼 통과 수가 모자란다 — ComposerTestsPending.cpp 머리말 참고).
+# 아직 옮기지 않은 ComposerTests 함수는 "PENDING <이름>" 을 찍는다(그만큼 통과 수가 모자란다 — ComposerMainBody.cpp 머리말 참고).
 # web2: 환경 변수 HANEUL_SYSTEM_WORDS 또는 windows/tests/fixtures/web2_words.txt (맥 /usr/share/dict/words 사본).
 param([ValidateSet('x86_64','i686')][string]$Arch = 'x86_64', [switch]$NoBuildEngine)
 $ErrorActionPreference = 'Stop'
