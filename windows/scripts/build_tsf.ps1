@@ -1,8 +1,8 @@
-﻿# 하늘키보드 TSF 입력기 DLL 빌드 (x64 + x86). llvm-mingw clang++ 직접 호출, 설치 불필요.
+# 하늘키보드 TSF 입력기 DLL 빌드 (x64 + x86). llvm-mingw clang++ 직접 호출, 설치 불필요.
 # 사용: pwsh windows/scripts/build_tsf.ps1 [-Engine mini|engine]
 #   mini   : 임시 두벌식 조합기(MiniComposer.cpp) — 기본
 #   engine : windows/build/engine/<arch>/libhaneul_engine.a + windows/tsf/EngineAdapter.cpp (엔진 이식 완료 후)
-param([ValidateSet('mini', 'engine')][string]$Engine = 'mini')
+param([ValidateSet('mini', 'engine')][string]$Engine = 'engine')
 $ErrorActionPreference = 'Stop'
 $Repo = (Resolve-Path "$PSScriptRoot\..\..").Path
 $Tsf = Join-Path $Repo 'windows\tsf'

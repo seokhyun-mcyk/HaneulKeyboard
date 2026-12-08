@@ -174,6 +174,12 @@ public:
             return;
         }
         if (!s_.composition_) {
+            // 선택된 글자가 있으면(파일 이름 바꾸기 등) 조합을 시작하기 전에 지운다. 일반 Win32 입력칸(CUAS)은
+            // 조합 범위를 선택 위에 잡아도 확정 때까지 선택 글자를 그대로 두고, 조합을 그 뒤에 겹쳐 그린다.
+            if (rep.location == kNotFound) {
+                if (isTransitory()) clearNativeEditSelection();
+                else deleteSelection();
+            }
             ITfRange *start = nullptr;
             if (rep.location != kNotFound) start = rangeAt(rep.location, rep.length);
             if (!start) {
@@ -225,6 +231,38 @@ public:
     }
 
 private:
+    bool isTransitory() {
+        TF_STATUS st{};
+        return SUCCEEDED(pic_->GetStatus(&st)) && (st.dwStaticFlags & TF_SS_TRANSITORY);
+    }
+    // 일반 Win32 입력칸(IMM32 → CUAS): TSF 문서에는 앱의 선택이 보이지 않는다(항상 빈 선택). 조합은 커서 자리의 조합 창에
+    // 그려지고 앱의 선택 글자는 확정 때까지 남아, 파일 이름 바꾸기처럼 이름이 선택된 칸에서는 선택이 그대로 보이고
+    // 조합이 그 뒤(확장자 위)에 겹쳐 보인다. MS 한글 입력기처럼 첫 글자에서 선택을 지우도록, 포커스가 기본 EDIT 이면
+    // 그 칸에 직접 선택 지우기를 보낸다(같은 스레드라 바로 처리됨, 실행 취소 가능).
+    void clearNativeEditSelection() {
+        HWND h = GetFocus();
+        if (!h) return;
+        wchar_t cls[32] = L"";
+        GetClassNameW(h, cls, 32);
+        if (_wcsicmp(cls, L"Edit") != 0) return;
+        DWORD ss = 0, se = 0;
+        SendMessageW(h, EM_GETSEL, (WPARAM)&ss, (LPARAM)&se);
+        if (se <= ss) return;
+        SendMessageW(h, EM_REPLACESEL, TRUE, (LPARAM)L"");
+        HkDbg("clearNativeEditSelection %lu..%lu", (unsigned long)ss, (unsigned long)se);
+    }
+    void deleteSelection() {
+        TF_SELECTION sel{};
+        ULONG fetched = 0;
+        if (FAILED(pic_->GetSelection(ec_, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) || fetched != 1 || !sel.range) return;
+        BOOL empty = TRUE;
+        if (SUCCEEDED(sel.range->IsEmpty(ec_, &empty)) && !empty) {
+            HRESULT hr = sel.range->SetText(ec_, 0, L"", 0);
+            HkDbg("deleteSelection hr=%08lX", (unsigned long)hr);
+            if (SUCCEEDED(hr)) collapseToEnd(sel.range);
+        }
+        sel.range->Release();
+    }
     NSRange extent(ITfRange *r) {
         ITfRangeACP *acp = nullptr;
         if (FAILED(r->QueryInterface(IID_ITfRangeACP, (void **)&acp)) || !acp) return NSRange{kNotFound, 0};

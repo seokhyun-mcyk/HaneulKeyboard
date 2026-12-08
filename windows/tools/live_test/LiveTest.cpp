@@ -291,7 +291,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     Pump(200);
 
-    struct Case { const char *name; const char *keys; const wchar_t *expect; };
+    struct Case { const char *name; const char *keys; const wchar_t *expect; const wchar_t *init = nullptr; int selLen = 0; bool rawText = false; };
     const Case cases[] = {
         {"annyeong", "dkssudgktpdy ", L"안녕하세요 "},
         {"annyeong_short", "dkssud ", L"안녕 "},
@@ -317,6 +317,12 @@ int wmain(int argc, wchar_t **argv) {
         {"delete_idle", "rk sk {HOME}{DEL}", L" 나 "},
         {"tab", "rk{TAB}", L"가\t"},
         {"ctrl_a_replace", "rk sk{C-A}ek", L"다"},
+        // 파일 이름 바꾸기처럼 앞부분이 선택된 상태: 조합 중에 선택 글자가 실제로 지워져야 한다(rawText = 조합 끼움 없이 칸 글자 + 선택 길이).
+        {"sel_compose_raw", "rkskek", L".txt|sel=0", L"사진_원본.txt", 5, true},
+        {"sel_compose_view", "rkskek", L"가나다.txt", L"사진_원본.txt", 5},
+        {"sel_commit_space", "rkskek ", L"가나다 .txt", L"사진_원본.txt", 5},
+        {"sel_english", "apple ", L"apple .txt", L"사진_원본.txt", 5},
+        {"sel_bs_all", "rk{BS}{BS}", L".txt", L"사진_원본.txt", 5},
     };
 
     int pass = 0, fail = 0;
@@ -345,9 +351,23 @@ int wmain(int argc, wchar_t **argv) {
             g_aborted = true;
             break;
         }
+        if (c.init) {
+            SetWindowTextW(g_edit, c.init);
+            SendMessageW(g_edit, EM_SETSEL, 0, c.selLen);
+            Pump(120);
+        }
         if (!TypeKeys(c.keys)) break;
         Pump(250);
-        std::wstring got = EditText();
+        std::wstring got;
+        if (c.rawText) {
+            bool pe = g_plainEdit;
+            g_plainEdit = false;
+            got = EditText();
+            g_plainEdit = pe;
+            DWORD ss = 0, se = 0;
+            SendMessageW(g_edit, EM_GETSEL, (WPARAM)&ss, (LPARAM)&se);
+            got += L"|sel=" + std::to_wstring(se - ss);
+        } else got = EditText();
         bool ok = got == c.expect;
         ok ? ++pass : ++fail;
         Log("%s %s keys=\"%s\" expect=\"%s\" got=\"%s\"\n", ok ? "OK  " : "FAIL", c.name, c.keys, Escape(c.expect).c_str(),
